@@ -14,8 +14,8 @@ has a small override template holding only the values ADAS knows.
 | `swell_driver.csh` | central analysis of one cycle, called by `GEOSdas.csm`; replaces `jedi_driver.csh` |
 | `swell_gsi2ioda.csh` | role: GSI ncdiag + GSI bias → IODA (suite `convert_ncdiags`) |
 | `swell_ana_central.csh` | role: central 3D-FGAT analysis (suite `3dfgat_atmos`), replaces `jedi_set.csh` + `jedi_run.csh` |
-| `swell_mkiau.csh` | analysis and IAU forcing from the JEDI increment (`dyn_jediupd.x`, `mkiau.x`), replaces `jedi_mkiau.csh` |
-| `swell_upd4geos.csh` | GEOS uses the JEDI IAU forcing, replaces `jedi_upd4geos.csh` |
+| `swell_mkiau.csh` | analyses and IAU forcing from the JEDI increment(s) at each IAU time (`dyn_jediupd.x`, `mkiau.x`), replaces `jedi_mkiau.csh` |
+| `swell_upd4geos.csh` | GEOS uses the JEDI IAU forcing (and, in 4D-IAU, the JEDI `agcm09`/`ana09` and central analysis of the ensemble), replaces `jedi_upd4geos.csh` |
 | `swell_ana_atmens.csh` | role: ensemble analysis (EDA / GETKF), called by `atm_ens.j`; replaces `jedi_driver_atmens.csh` |
 | `etc/convert_ncdiags.yaml.tmpl` | override for `swell_gsi2ioda.csh` |
 | `etc/central_3dfgat.yaml.tmpl`, `etc/central_slurm.yaml.tmpl` | override and slurm settings for `swell_ana_central.csh` |
@@ -68,8 +68,25 @@ Each step is restartable through its `.DONE` file in `$FVWORK`.
 |---|---|
 | 1. observations | `swell_gsi2ioda.csh` → `$FVWORK/ioda.<ana>`; or links to `$SWELL_OFFLINE_IODA_DIR/<ana>/geos_atmosphere` |
 | 2. analysis | `swell_ana_central.csh` (below) |
-| 3. IAU (`SWELL_MKIAU=1`) | `swell_mkiau.csh`: `dyn_jediupd.x`(`$FVHOME/recycle` bkg.eta, increment) → `mkiau.x` |
-| 4. use the IAU (`SWELL_IAU_OVERWRITE=1`, forced by `SKIPGSI`) | `swell_upd4geos.csh`: `$FVWORK/agcm_import_rst` → the JEDI IAU |
+| 3. IAU (`SWELL_MKIAU=1`) | `swell_mkiau.csh`: at each IAU time, `dyn_jediupd.x`(`$FVHOME/recycle` bkg.eta, increment) → `mkiau.x` |
+| 4. use the IAU (`SWELL_IAU_OVERWRITE=1`, forced by `SKIPGSI`) | `swell_upd4geos.csh`: `$FVWORK/[$EXPID.]agcm_import_rst.<T>` → the JEDI IAU |
+
+IAU times: with `DO4DIAU=1` every `ASYNBKG` minutes of the window (09z…15z for the
+12z cycle), as the GSI 4D-IAU; with `DO4DIAU=0` the analysis time only (3D-IAU, the
+file tagged with the window begin). One JEDI increment (3D-FGAT) is added to the
+background of each IAU time; with several (4D, e.g. 4DEnVar) each IAU time needs
+its own increment, else `swell_mkiau.csh` aborts.
+
+With `DO4DIAU=1` and `SWELL_IAU_OVERWRITE=1` (read from `run/swell/swell_config.csh`
+by `GEOSdas.csm` too), `CoupleAnaToGcm_` runs `ana4dupd.pl` without `-iau`: GSI still
+makes its `ana.eta`, but no IAU tendencies, `agcm09`/`ana09`, nor `atmens/central`.
+`swell_upd4geos.csh` then provides, from JEDI: `$EXPID.agcm_import_rst.<T>` (hard
+links into `$JEDIWORK/iau`, so `$EXPID.agcmrst.<B>.tar` archives the JEDI forcing),
+`$EXPID.agcm09_import_rst.<E>` and `$EXPID.ana09.eta.<E>` at the window end, and
+`$STAGE4HYBGSI/$EXPID.ana.eta.<T>` + `$FVHOME/.DONE_MEM001_analyzer.<ana>` (the
+central analysis the ensemble recenters on). A missing JEDI file stops the cycle;
+the GCM never mixes GSI and JEDI forcing. The first cycle (no JEDI analysis) keeps
+the GSI IAU.
 
 Logs `$FVWORK/$EXPID.jedi_{drv,g2i,run,var,cfg,miau,upd}.log.<B>z.txt` and the
 tars below keep the names of the jedi layer, so the archive rules are unchanged.
@@ -88,9 +105,9 @@ tars below keep the names of the jedi layer, so the archive rules are unchanged.
 
 | swell_mkiau.csh | |
 |---|---|
-| → `$JEDIWORK/ana`, `$FVWORK/$EXPID.jedi_ana.<B>.tar` | `$EXPID.jedi_ana.eta.<ana>.nc4` (lat-lon analysis) |
+| → `$JEDIWORK/ana`, `$FVWORK/$EXPID.jedi_ana.<B>.tar` | `$EXPID.jedi_ana.eta.<T>.nc4` (lat-lon analysis at each IAU time) |
 | → `$JEDIWORK/inc`, `$FVWORK/$EXPID.jedi_inc.<B>.tar` | increments (`jedi_inc1` from JEDI, `jedi_inc` on the background grid) |
-| → `$JEDIWORK/iau`, `$FVWORK/$EXPID.jedi_agcmrst.<B>.tar` | `$EXPID.agcm_import_rst.<B>.nc4` (tagged with the IAU start) |
+| → `$JEDIWORK/iau`, `$FVWORK/$EXPID.jedi_agcmrst.<B>.tar` | `$EXPID.agcm_import_rst.<T>.nc4` (4D-IAU: each IAU time; 3D-IAU: one file tagged with the IAU start) |
 
 Processor layout and GSIBEC grid follow from `SWELL_CENTRAL_CRES` (table in
 `swell_ana_central.csh`; any `SWELL_CENTRAL_*` already set wins).

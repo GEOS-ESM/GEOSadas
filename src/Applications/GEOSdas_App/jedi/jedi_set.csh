@@ -305,6 +305,9 @@ if ( -e aircraft.$BYYYYYMMDDTHH0000Z.nc4 ) then
   ln -s aircraft.$BYYYYYMMDDTHH0000Z.nc4        aircraft_wind.$BYYYYYMMDDTHH0000Z.nc4
   set acft = 1
 endif
+if ( -e aircraft_temperature.$BYYYYYMMDDTHH0000Z.nc4 ) then
+  set acft = 1
+endif
 if ( $acft ) then
   set acftbias = `ls *.acftbias`
   if ( $status ) then

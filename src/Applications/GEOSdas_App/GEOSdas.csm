@@ -80,6 +80,8 @@
 #                       - Temporarily leaving test lines commented out 
 #   8Dec2021 Sienkiewicz - add option for 'cleanup_tail' for aircraft bias correction
 #  29Oct2026 Yu         - add ZERO_OBS option: run GSI with an empty obs table and skip obs fetching
+#  01Dec2026 Yu         - CoupleAnaToGcm_: with GEOSJEDI=2 and SWELL_IAU_OVERWRITE=1 (4D-IAU), no GSI
+#                         IAU tendencies; the JEDI IAU (swell_mkiau.csh/swell_upd4geos.csh) drives the GCM
 #-----------------------------------------------------------------------------
 
 #
@@ -3584,6 +3586,25 @@ endif
                   if ( $DO4DIAU ) then  # Perform 4D-analysis update (from GSI increments) &
                                         # generate 4D-GCM forcing terms (IAU tendencies)
 
+                     # GEOSJEDI=2 with SWELL_IAU_OVERWRITE=1 (run/swell/swell_config.csh), after the
+                     # first cycle: the JEDI analysis drives the GCM. GSI still makes its ana.eta, but
+                     # no IAU tendencies; swell_mkiau.csh/swell_upd4geos.csh (JEDI_AnalysisRun_) make
+                     # the IAU tendencies, agcm09/ana09 and the central analysis of the ensemble.
+                     set jedi_iau = 0
+                     if ( $?GEOSJEDI ) then
+                        if ( "$GEOSJEDI" == "2" && ! -e $FVHOME/run/AGCM.BOOTSTRAP.rc.tmpl ) then
+                           if ( -e $FVHOME/run/swell/swell_config.csh ) then
+                              set jedi_iau = `csh -fc 'source $FVHOME/run/swell/swell_config.csh; printenv SWELL_IAU_OVERWRITE'`
+                           endif
+                        endif
+                     endif
+                     if ( "$jedi_iau" != "1" ) set jedi_iau = 0
+                     set iauopt = ( -iau )
+                     if ( $jedi_iau ) then
+                        set iauopt = ( )
+                        echo "CoupleAnaToGcm_: GEOSJEDI=2, SWELL_IAU_OVERWRITE=1: no GSI IAU, GEOS will use the JEDI IAU"
+                     endif
+
 #_RT                 if ( -e $anafile ) then
 #_RT                    # get original analysis out of the way (it will be re-created)
 #_RT                    /bin/mv $anafile $anafile.orig
@@ -3598,7 +3619,7 @@ endif
                         end
                      endif
 
-                     ana4dupd.pl -ncpus 7 -iau -iter $Viter_ -rcdir . $updrst0 \
+                     ana4dupd.pl -ncpus 7 $iauopt -iter $Viter_ -rcdir . $updrst0 \
                                             $EXPID $beg_ana[1] $beg_ana[2] \
                                                    $end_ana[1] $end_ana[2] $ASYNBKG
                      set my_status = $status
@@ -3614,10 +3635,12 @@ endif
                         end
                      endif
 
-                     set agcmfn = `echorc.x -template $EXPID $beg_ana[1] $beg_ana[2] iau_tendency_filename`
-                     /bin/ln -sf $agcmfn agcm_import_rst
+                     if ( ! $jedi_iau ) then
+                        set agcmfn = `echorc.x -template $EXPID $beg_ana[1] $beg_ana[2] iau_tendency_filename`
+                        /bin/ln -sf $agcmfn agcm_import_rst
+                     endif
 
-                     if ( ($HYBRIDGSI != "/dev/null") && (! -e $FVHOME/run/atmens_replay.acq) ) then
+                     if ( ($HYBRIDGSI != "/dev/null") && (! -e $FVHOME/run/atmens_replay.acq) && (! $jedi_iau) ) then
                         if ( $Final_ && ($STAGE4HYBGSI != "/dev/null") ) then
                              rndasfiles -stage $STAGE4HYBGSI $EXPID ana.eta $beg_ana[1] $beg_ana[2] \
                                                                             $end_ana[1] $end_ana[2] $ASYNBKG 99
@@ -3627,17 +3650,22 @@ endif
                      endif
 
                      # save ana/xinc files at end time-slot before these are overwritten by cycle
-                     set ana09upa  = `echorc.x -template $EXPID $end_ana[1] $end_ana[2] upper-air_ana09_filename`
-                     set ana_upa   = `echorc.x -template $EXPID $end_ana[1] $end_ana[2] upper-air_ana_filename`
-                     /bin/cp $ana_upa $ana09upa
+                     # (with the JEDI IAU, swell_upd4geos.csh saves the JEDI ana09 and agcm09)
+                     if ( ! $jedi_iau ) then
+                        set ana09upa  = `echorc.x -template $EXPID $end_ana[1] $end_ana[2] upper-air_ana09_filename`
+                        set ana_upa   = `echorc.x -template $EXPID $end_ana[1] $end_ana[2] upper-air_ana_filename`
+                        /bin/cp $ana_upa $ana09upa
+                     endif
 
                      set xinc09upa  = `echorc.x -template $EXPID $end_ana[1] $end_ana[2] upper-air_xinc09_filename`
                      set xinc_upa   = `echorc.x -template $EXPID $end_ana[1] $end_ana[2] upper-air_xinc_filename`
                      /bin/cp $xinc_upa $xinc09upa
 
-                     set iau09inc  = `echorc.x -template $EXPID $end_ana[1] $end_ana[2] iau09_tendency_filename`
-                     set iau_inc   = `echorc.x -template $EXPID $end_ana[1] $end_ana[2] iau_tendency_filename`
-                     /bin/cp $iau_inc $iau09inc
+                     if ( ! $jedi_iau ) then
+                        set iau09inc  = `echorc.x -template $EXPID $end_ana[1] $end_ana[2] iau09_tendency_filename`
+                        set iau_inc   = `echorc.x -template $EXPID $end_ana[1] $end_ana[2] iau_tendency_filename`
+                        /bin/cp $iau_inc $iau09inc
+                     endif
 
                   else  # Regular (3D) IAU
 

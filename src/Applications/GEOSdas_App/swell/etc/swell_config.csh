@@ -61,6 +61,9 @@ if ( ! $?SWELL_OFFLINE_IODA_DIR ) setenv SWELL_OFFLINE_IODA_DIR ""
 
 if ( ! $?SWELL_FEEDBACK_VARBC ) setenv SWELL_FEEDBACK_VARBC 1   # cycle JEDI VarBC (else GSI biases)
 if ( ! $?SWELL_MKIAU )          setenv SWELL_MKIAU          1   # make the JEDI IAU forcing
+# SWELL_IAU_OVERWRITE=1: the JEDI IAU forcing drives the GCM. GEOSdas.csm (CoupleAnaToGcm_) reads
+# it here too: with DO4DIAU=1 GSI then makes no IAU, and swell_upd4geos.csh provides agcm09/ana09
+# and the central analysis of the ensemble. 0: JEDI runs alongside, the GCM keeps the GSI IAU.
 if ( ! $?SWELL_IAU_OVERWRITE )  setenv SWELL_IAU_OVERWRITE  1   # GEOS uses it instead of the GSI IAU
 if ( ! $?SWELL_MKIAU_MPIRUN )   setenv SWELL_MKIAU_MPIRUN   mpirun
 

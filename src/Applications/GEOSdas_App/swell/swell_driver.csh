@@ -17,7 +17,8 @@
 #                    $SWELL_OFFLINE_IODA_DIR/<A>T..Z/geos_atmosphere when that is set
 #   2. analysis      swell_ana_central.csh
 #   3. IAU           swell_mkiau.csh                      (SWELL_MKIAU=1)
-#   4. use the IAU   swell_upd4geos.csh  (SWELL_IAU_OVERWRITE=1, forced when SKIPGSI)
+#   4. use the IAU   swell_upd4geos.csh  (SWELL_IAU_OVERWRITE=1, forced when SKIPGSI;
+#                    with DO4DIAU=1, GEOSdas.csm then makes no GSI IAU)
 # Logs: $FVWORK/$EXPID.jedi_{g2i,run,miau,upd}.log.<B>z.txt (archived as jedi/etc).
 # ---------------------------------------------------------------------------
 

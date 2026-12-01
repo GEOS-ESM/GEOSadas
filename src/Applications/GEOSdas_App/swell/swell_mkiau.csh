@@ -1,6 +1,6 @@
 #!/bin/csh -f
 #
-# swell_mkiau.csh - GEOS analysis and IAU forcing from the central JEDI increment
+# swell_mkiau.csh - GEOS analyses and IAU forcing from the central JEDI increment(s)
 #
 # usage: swell_mkiau.csh nymdb nhmsb nymda nhmsa
 #
@@ -8,17 +8,24 @@
 #   nymda nhmsa  analysis time
 #
 # In $JEDIWORK=$FVWORK/jedi.<nymda>.<nhmsa> (as left by swell_ana_central.csh):
-#   inc/$EXPID.jedi_inc1.eta.<date>.nc4   lat-lon JEDI increment (one file, 3D/FGAT)
-# produces
-#   ana/$EXPID.jedi_ana.eta.<A>.nc4         dyn_jediupd.x: lat-lon bkg + increment
-#   inc/$EXPID.jedi_inc.eta.<A>.nc4         increment on the bkg grid (when grids differ)
-#   iau/$EXPID.agcm_import_rst.<B>.nc4      mkiau.x (time tag of the IAU start)
-#   $FVWORK/$EXPID.jedi_{agcmrst,ana,inc}.<B>.tar
+#   inc/$EXPID.jedi_inc1.eta.<yyyymmdd_hhmmss>z.nc4   lat-lon JEDI increment(s)
+#      one file   3D-Var/3D-FGAT: the increment holds for the whole window
+#      N files    4D (e.g. 4DEnVar): one increment at each IAU time
+# IAU times T:
+#   DO4DIAU=1  every ASYNBKG minutes from the window begin to its end (TIMEINC minutes),
+#              as the GSI 4D-IAU (ana4dupd.pl); with one increment, the analysis at T is
+#              the background at T plus that increment
+#   DO4DIAU=0  the analysis time only (3D-IAU)
+# produces, for each T:
+#   ana/$EXPID.jedi_ana.eta.<T>.nc4      dyn_jediupd.x: lat-lon bkg(T) + increment
+#   iau/$EXPID.agcm_import_rst.<T>.nc4   mkiau.x (IAU_DATE/IAU_TIME = T)
+#   inc/$EXPID.jedi_inc.eta.<T>.nc4      increment on the bkg grid (when grids differ)
+# (DO4DIAU=0: the single IAU file is tagged with the window begin, as GEOSdas expects)
+# and $FVWORK/$EXPID.jedi_{agcmrst,ana,inc}.<B>.tar
 #
 # Lat-lon backgrounds: $FVHOME/recycle/$EXPID.bkg??_eta_rst.<date>.nc4
 # mkiau resource: mkiau.rc.tenv ($FVHOME/run/swell, else $FVROOT/etc/swell), with
 # ANADATE ANATIME ANAFNAME BKGFNAME AGCMIMPRST filled at run time.
-# Port of the central branch of jedi/jedi_mkiau.csh (lat-lon path, 3D increments).
 # ---------------------------------------------------------------------------
 
 set myname = swell_mkiau.csh
@@ -43,6 +50,9 @@ if ( ! $?EXPID || ! $?FVHOME || ! $?FVWORK ) then
    exit 1
 endif
 if ( ! $?SWELL_MKIAU_MPIRUN ) setenv SWELL_MKIAU_MPIRUN mpirun
+if ( ! $?DO4DIAU )            setenv DO4DIAU 0
+if ( ! $?TIMEINC )            setenv TIMEINC 360
+if ( ! $?ASYNBKG )            setenv ASYNBKG 60
 
 set donefile = $FVWORK/.DONE_${myname}.$yyyymmddhh
 if ( -e $donefile ) then
@@ -77,53 +87,111 @@ foreach fn ( `find -H $FVHOME/recycle -maxdepth 1 -name "${EXPID}.bkg*_eta_rst.*
    set sfx = `basename $fn | cut -d. -f3-`
    ln -sf $fn bkg/$EXPID.bkg.eta.$sfx
 end
-set bkgfn = bkg/$EXPID.bkg.eta.${nymda}_${hhmma}z.nc4
-if ( ! -e $bkgfn ) then
-   echo "${myname}: $bkgfn not found (from $FVHOME/recycle), aborting"
-   exit 1
+
+# --- IAU times (yyyymmdd_hhmm) ---------------------------------------------
+set iautags = ( )
+if ( $DO4DIAU ) then
+   @ winsec = $TIMEINC * 60
+   @ frqsec = $ASYNBKG * 60
+   if ( $frqsec <= 0 || $frqsec > $winsec ) then
+      echo "${myname}: ASYNBKG=$ASYNBKG does not fit TIMEINC=$TIMEINC, aborting"
+      exit 1
+   endif
+   @ rem = $winsec % $frqsec
+   if ( $rem != 0 ) then
+      echo "${myname}: TIMEINC=$TIMEINC is not a multiple of ASYNBKG=$ASYNBKG, aborting"
+      exit 1
+   endif
+   @ nstep = $winsec / $frqsec
+   @ i = 0
+   while ( $i <= $nstep )
+      @ dt = $i * $frqsec
+      set t = ( `tick $nymdb $nhmsb $dt` )
+      set nhms = `echo $t[2] | awk '{printf "%06d", $1}'`
+      set iautags = ( $iautags $t[1]_`echo $nhms | cut -c1-4` )
+      @ i++
+   end
+else
+   set iautags = ( ${nymda}_${hhmma} )
 endif
 
-# --- the increment, valid at the analysis time -----------------------------
-set incs = ( `find -H inc -maxdepth 1 -name "$EXPID.jedi_inc1.eta.*.nc4"` )
-if ( $#incs != 1 ) then
-   echo "${myname}: expected one inc/$EXPID.jedi_inc1.eta.*.nc4, found $#incs, aborting"
+# --- increment(s) ----------------------------------------------------------
+set incs = ( `find -H inc -maxdepth 1 -name "$EXPID.jedi_inc1.eta.*.nc4" | sort` )
+if ( $#incs == 0 ) then
+   echo "${myname}: no inc/$EXPID.jedi_inc1.eta.*.nc4, aborting"
    exit 1
 endif
-set inc  = inc/$EXPID.jedi_inc1.eta.${nymda}_${nhmsa}z.nc4
-if ( "$incs[1]" != "$inc" ) then
-   # 3D increment written at another time of the window: constant in the window
-   /bin/mv $incs[1] $inc
-   reset_time.x $inc $nymda $nhmsa -9
+if ( $#incs == 1 ) then
+   # 3D-Var/3D-FGAT: one increment for the whole window (FGAT writes it at the
+   # window begin); tag it with the analysis time
+   set inc3d = inc/$EXPID.jedi_inc1.eta.${nymda}_${nhmsa}z.nc4
+   if ( "$incs[1]" != "$inc3d" ) then
+      /bin/mv $incs[1] $inc3d
+      reset_time.x $inc3d $nymda $nhmsa -9
+   endif
+   echo "${myname}: one (3D) increment, used at $#iautags IAU time(s): $iautags"
+else
+   echo "${myname}: $#incs (4D) increments for $#iautags IAU time(s): $iautags"
 endif
 
-# --- analysis = background + increment -------------------------------------
-set anafn = ana/$EXPID.jedi_ana.eta.${nymda}_${hhmma}z.nc4
-/bin/rm -f $anafn
-dyn_jediupd.x $nymda $nhmsa -o inc/$EXPID.jedi_inc.eta.${nymda}_${hhmma}z.nc4 $bkgfn $inc $anafn
-if ( $status || ! -e $anafn ) then
-   echo "${myname}: dyn_jediupd.x failed to create $anafn, aborting"
-   exit 1
-endif
-
-# --- IAU forcing -----------------------------------------------------------
-set iaufn = iau/$EXPID.agcm_import_rst.${nymda}_${hhmma}z.nc4
-setenv ANADATE    $nymda
-setenv ANATIME    $nhmsa
-setenv ANAFNAME   $anafn
-setenv BKGFNAME   $bkgfn
-setenv AGCMIMPRST $iaufn
-vED -env $rctmpl -o mkiau.rc
-set nx = `echorc.x -rc mkiau.rc NX`
-set ny = `echorc.x -rc mkiau.rc NY`
-@ ncpus = $nx * $ny
+# --- analysis and IAU forcing at each IAU time ------------------------------
 touch input.nml
-$SWELL_MKIAU_MPIRUN -np $ncpus mkiau.x
-if ( $status || ! -e $iaufn ) then
-   echo "${myname}: mkiau.x failed to create $iaufn, aborting"
-   exit 1
+foreach tag ( $iautags )
+   set nymd = `echo $tag | cut -c1-8`
+   set hhmm = `echo $tag | cut -c10-13`
+   set nhms = ${hhmm}00
+
+   set bkgfn = bkg/$EXPID.bkg.eta.${tag}z.nc4
+   if ( ! -e $bkgfn ) then
+      echo "${myname}: $bkgfn not found (from $FVHOME/recycle), aborting"
+      exit 1
+   endif
+   if ( $#incs == 1 ) then
+      set incfn  = $inc3d
+      set incout = NULL
+      if ( "$tag" == "${nymda}_${hhmma}" ) set incout = inc/$EXPID.jedi_inc.eta.${tag}z.nc4
+   else
+      set incfn  = inc/$EXPID.jedi_inc1.eta.${nymd}_${nhms}z.nc4
+      set incout = inc/$EXPID.jedi_inc.eta.${tag}z.nc4
+      if ( ! -e $incfn ) then
+         echo "${myname}: no JEDI increment at ${tag}z ($incfn), aborting"
+         exit 1
+      endif
+   endif
+
+   # analysis = background + increment
+   set anafn = ana/$EXPID.jedi_ana.eta.${tag}z.nc4
+   /bin/rm -f $anafn
+   dyn_jediupd.x $nymd $nhms -o $incout $bkgfn $incfn $anafn
+   if ( $status || ! -e $anafn ) then
+      echo "${myname}: dyn_jediupd.x failed to create $anafn, aborting"
+      exit 1
+   endif
+
+   # IAU forcing
+   set iaufn = iau/$EXPID.agcm_import_rst.${tag}z.nc4
+   /bin/rm -f $iaufn
+   setenv ANADATE    $nymd
+   setenv ANATIME    $nhms
+   setenv ANAFNAME   $anafn
+   setenv BKGFNAME   $bkgfn
+   setenv AGCMIMPRST $iaufn
+   vED -env $rctmpl -o mkiau.rc
+   set nx = `echorc.x -rc mkiau.rc NX`
+   set ny = `echorc.x -rc mkiau.rc NY`
+   @ ncpus = $nx * $ny
+   $SWELL_MKIAU_MPIRUN -np $ncpus mkiau.x
+   if ( $status || ! -e $iaufn ) then
+      echo "${myname}: mkiau.x failed to create $iaufn, aborting"
+      exit 1
+   endif
+   echo "${myname}: ${tag}z: $bkgfn + $incfn -> $iaufn"
+end
+
+# 3D-IAU: the single IAU file carries the time tag of the IAU start (as GEOSdas expects)
+if ( ! $DO4DIAU ) then
+   /bin/mv iau/$EXPID.agcm_import_rst.${nymda}_${hhmma}z.nc4 iau/$EXPID.agcm_import_rst.${nymdb}_${hhmmb}z.nc4
 endif
-# the IAU file carries the time tag of the IAU start (as GEOSdas expects)
-/bin/mv $iaufn iau/$EXPID.agcm_import_rst.${nymdb}_${hhmmb}z.nc4
 
 # --- archive ---------------------------------------------------------------
 cd iau
