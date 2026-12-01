@@ -20,6 +20,8 @@
 #   ana/$EXPID.jedi_ana.eta.<T>.nc4      dyn_jediupd.x: lat-lon bkg(T) + increment
 #   iau/$EXPID.agcm_import_rst.<T>.nc4   mkiau.x (IAU_DATE/IAU_TIME = T)
 #   inc/$EXPID.jedi_inc.eta.<T>.nc4      increment on the bkg grid (when grids differ)
+# With one increment mkiau.x runs once, at the analysis time, and the other IAU times
+# get that file (hard link; SWELL_MKIAU_EACH_TIME=1: mkiau.x at every IAU time).
 # (DO4DIAU=0: the single IAU file is tagged with the window begin, as GEOSdas expects)
 # and $FVWORK/$EXPID.jedi_{agcmrst,ana,inc}.<B>.tar
 #
@@ -50,6 +52,7 @@ if ( ! $?EXPID || ! $?FVHOME || ! $?FVWORK ) then
    exit 1
 endif
 if ( ! $?SWELL_MKIAU_MPIRUN ) setenv SWELL_MKIAU_MPIRUN mpirun
+if ( ! $?SWELL_MKIAU_EACH_TIME ) setenv SWELL_MKIAU_EACH_TIME 0
 if ( ! $?DO4DIAU )            setenv DO4DIAU 0
 if ( ! $?TIMEINC )            setenv TIMEINC 360
 if ( ! $?ASYNBKG )            setenv ASYNBKG 60
@@ -134,9 +137,31 @@ else
    echo "${myname}: $#incs (4D) increments for $#iautags IAU time(s): $iautags"
 endif
 
-# --- analysis and IAU forcing at each IAU time ------------------------------
-touch input.nml
-foreach tag ( $iautags )
+# --- where mkiau.x runs -----------------------------------------------------
+# With one (3D) increment the IAU forcing is the same at every IAU time: mkiau.x
+# runs once, at the analysis time, and the other IAU times get that file (hard
+# link). The time stored in the file does not matter: the GCM (exact replay)
+# reads it with MAPL_ESMFStateReadFromFile, which ignores it.
+# SWELL_MKIAU_EACH_TIME=1: mkiau.x at every IAU time, from bkg(T) + increment.
+# With 4D increments mkiau.x always runs at every IAU time.
+set atag = ${nymda}_${hhmma}
+set mkiau_once = 0
+if ( $#incs == 1 && ! $SWELL_MKIAU_EACH_TIME ) set mkiau_once = 1
+set mkiautags = ( $iautags )
+if ( $mkiau_once ) set mkiautags = ( $atag )
+
+# analyses at every IAU time, and where mkiau.x runs
+set anatags = ( $iautags )
+foreach tag ( $mkiautags )
+   set found = 0
+   foreach t ( $anatags )
+      if ( "$t" == "$tag" ) set found = 1
+   end
+   if ( ! $found ) set anatags = ( $anatags $tag )
+end
+
+# --- analysis = background + increment, at each time ------------------------
+foreach tag ( $anatags )
    set nymd = `echo $tag | cut -c1-8`
    set hhmm = `echo $tag | cut -c10-13`
    set nhms = ${hhmm}00
@@ -149,7 +174,7 @@ foreach tag ( $iautags )
    if ( $#incs == 1 ) then
       set incfn  = $inc3d
       set incout = NULL
-      if ( "$tag" == "${nymda}_${hhmma}" ) set incout = inc/$EXPID.jedi_inc.eta.${tag}z.nc4
+      if ( "$tag" == "$atag" ) set incout = inc/$EXPID.jedi_inc.eta.${tag}z.nc4
    else
       set incfn  = inc/$EXPID.jedi_inc1.eta.${nymd}_${nhms}z.nc4
       set incout = inc/$EXPID.jedi_inc.eta.${tag}z.nc4
@@ -159,7 +184,6 @@ foreach tag ( $iautags )
       endif
    endif
 
-   # analysis = background + increment
    set anafn = ana/$EXPID.jedi_ana.eta.${tag}z.nc4
    /bin/rm -f $anafn
    dyn_jediupd.x $nymd $nhms -o $incout $bkgfn $incfn $anafn
@@ -167,8 +191,17 @@ foreach tag ( $iautags )
       echo "${myname}: dyn_jediupd.x failed to create $anafn, aborting"
       exit 1
    endif
+   echo "${myname}: ${tag}z: $bkgfn + $incfn -> $anafn"
+end
 
-   # IAU forcing
+# --- IAU forcing ------------------------------------------------------------
+touch input.nml
+foreach tag ( $mkiautags )
+   set nymd = `echo $tag | cut -c1-8`
+   set hhmm = `echo $tag | cut -c10-13`
+   set nhms = ${hhmm}00
+   set bkgfn = bkg/$EXPID.bkg.eta.${tag}z.nc4
+   set anafn = ana/$EXPID.jedi_ana.eta.${tag}z.nc4
    set iaufn = iau/$EXPID.agcm_import_rst.${tag}z.nc4
    /bin/rm -f $iaufn
    setenv ANADATE    $nymd
@@ -185,8 +218,25 @@ foreach tag ( $iautags )
       echo "${myname}: mkiau.x failed to create $iaufn, aborting"
       exit 1
    endif
-   echo "${myname}: ${tag}z: $bkgfn + $incfn -> $iaufn"
+   echo "${myname}: ${tag}z: mkiau.x -> $iaufn"
 end
+
+# --- one mkiau.x run: the same forcing at the other IAU times ---------------
+if ( $mkiau_once ) then
+   set src = iau/$EXPID.agcm_import_rst.${atag}z.nc4
+   foreach tag ( $iautags )
+      if ( "$tag" == "$atag" ) continue
+      set dst = iau/$EXPID.agcm_import_rst.${tag}z.nc4
+      /bin/rm -f $dst
+      /bin/ln -f $src $dst >& /dev/null
+      if ( $status ) /bin/cp $src $dst
+      if ( ! -e $dst ) then
+         echo "${myname}: cannot make $dst from $src, aborting"
+         exit 1
+      endif
+   end
+   echo "${myname}: one mkiau.x run (${atag}z); the same IAU forcing at: $iautags"
+endif
 
 # 3D-IAU: the single IAU file carries the time tag of the IAU start (as GEOSdas expects)
 if ( ! $DO4DIAU ) then

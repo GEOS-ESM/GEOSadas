@@ -75,7 +75,11 @@ IAU times: with `DO4DIAU=1` every `ASYNBKG` minutes of the window (09z…15z for
 12z cycle), as the GSI 4D-IAU; with `DO4DIAU=0` the analysis time only (3D-IAU, the
 file tagged with the window begin). One JEDI increment (3D-FGAT) is added to the
 background of each IAU time; with several (4D, e.g. 4DEnVar) each IAU time needs
-its own increment, else `swell_mkiau.csh` aborts.
+its own increment, else `swell_mkiau.csh` aborts. With one increment `mkiau.x`
+runs once, at the analysis time, and the other IAU times get that file (hard
+links: the GCM ignores the time stored in it); `SWELL_MKIAU_EACH_TIME=1` runs
+`mkiau.x` at every IAU time from that time's background. With 4D increments
+`mkiau.x` always runs at every IAU time.
 
 With `DO4DIAU=1` and `SWELL_IAU_OVERWRITE=1` (read from `run/swell/swell_config.csh`
 by `GEOSdas.csm` too), `CoupleAnaToGcm_` runs `ana4dupd.pl` without `-iau`: GSI still
