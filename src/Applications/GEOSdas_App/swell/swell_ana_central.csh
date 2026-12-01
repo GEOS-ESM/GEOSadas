@@ -138,54 +138,15 @@ if ( ! -e $bkgtar ) then
    exit 1
 endif
 
-# --- observations and bias correction --------------------------------------
-set iodasrc = $FVWORK/ioda.${nymda}_${hha}0000
-set nsrc = `find -H $iodasrc -maxdepth 1 \( -type f -o -type l \) |& grep -c "^$iodasrc/"`
-if ( $nsrc == 0 ) then
-   echo "${myname}: no IODA input in $iodasrc, aborting"
-   exit 1
-endif
-
+# --- observations and bias correction (swell_obs_stage.csh) ----------------
 setenv SWELL_IODA_DIR $JEDIWORK/swell_obs
 set obsdir = $SWELL_IODA_DIR/${nymda}T${nhmsa}Z/geos_atmosphere
 /bin/rm -rf $SWELL_IODA_DIR
-mkdir -p $obsdir
-foreach f ( `find -H $iodasrc -maxdepth 1 \( -type f -o -type l \)` )
-   ln -sf $f $obsdir/
-end
-cd $obsdir
-
-# bootstrap from GSI biases: satbias covariance = satbias file, aircraft bias renamed
-foreach f ( `find -H . -maxdepth 1 -name "*.${ptag}.satbias.nc4"` )
-   set sensor = `basename $f .${ptag}.satbias.nc4`
-   if ( ! -e ${sensor}.${ptag}.satbias_cov.nc4 ) then
-      ln -sf $f:t ${sensor}.${ptag}.satbias_cov.nc4
-   endif
-end
-if ( -e aircraft_abias_air.${ptag}.nc4 ) then
-   if ( ! -e aircraft_temperature.${ptag}.acftbias ) then
-      ln -sf aircraft_abias_air.${ptag}.nc4 aircraft_temperature.${ptag}.acftbias
-   endif
-   if ( ! -e aircraft_temperature.${ptag}.acftbias_cov ) then
-      ln -sf aircraft_abias_air.${ptag}.nc4 aircraft_temperature.${ptag}.acftbias_cov
-   endif
+$mydir/swell_obs_stage.csh $nymdb $nhmsb $nymda $nhmsa $obsdir
+if ( $status ) then
+   echo "${myname}: swell_obs_stage.csh failed, aborting"
+   exit 1
 endif
-
-# cycled VarBC: previous JEDI output at this background time replaces the GSI biases
-set vbcsrc = "GSI (bootstrap)"
-if ( $SWELL_FEEDBACK_VARBC ) then
-   set prev = ()
-   if ( -d $SWELL_VARBC_DIR ) set prev = ( `find -H $SWELL_VARBC_DIR -maxdepth 1 -type f -name "*.${ptag}.*"` )
-   if ( $#prev > 0 ) then
-      foreach f ( $prev )
-         ln -sf $f $f:t
-      end
-      set vbcsrc = "JEDI $SWELL_VARBC_DIR ($#prev files)"
-   else
-      echo "${myname}: WARNING: no VarBC at $ptag in $SWELL_VARBC_DIR, using GSI biases"
-   endif
-endif
-echo "${myname}: bias correction from $vbcsrc"
 cd $JEDIWORK
 
 # --- run swell -------------------------------------------------------------
@@ -247,21 +208,10 @@ echo "${myname}: $nhofx observation feedback file(s)"
 # --- inputs for the ensemble analysis of this cycle ------------------------
 # The observations and bias correction this analysis used; done before the VarBC
 # directory is refreshed below, since some of the inputs are links into it.
-if ( $?SWELL_OBS_SHARE ) then
-   set share = $SWELL_OBS_SHARE/${nymda}T${nhmsa}Z/geos_atmosphere
-   /bin/rm -rf $share
-   mkdir -p $share
-   /bin/cp -L $obsdir/* $share/
-   if ( $status ) then
-      echo "${myname}: failed to copy the inputs of this analysis to $share, aborting"
-      exit 1
-   endif
-   if ( ! $?SWELL_OBS_SHARE_KEEP ) setenv SWELL_OBS_SHARE_KEEP 4
-   @ k1 = $SWELL_OBS_SHARE_KEEP + 1
-   foreach d ( `find -H $SWELL_OBS_SHARE -mindepth 1 -maxdepth 1 -type d -name "*T*Z" | sort -r | tail -n +$k1` )
-      /bin/rm -rf $d
-   end
-   echo "${myname}: observations and biases for the ensemble saved in $share"
+$mydir/swell_obs_share.csh $nymda $nhmsa $obsdir
+if ( $status ) then
+   echo "${myname}: swell_obs_share.csh failed, aborting"
+   exit 1
 endif
 
 # --- VarBC output for the next cycle ---------------------------------------

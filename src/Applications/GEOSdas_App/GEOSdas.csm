@@ -3339,13 +3339,28 @@ endif
      set jedi_mode = $GEOSJEDI
   endif
   if ( "$jedi_mode" != "1" && "$jedi_mode" != "2" )  exit (0)
-  if (   -e $FVHOME/run/AGCM.BOOTSTRAP.rc.tmpl )  exit (0) # only run from second cycle of experiment onwards
 
   @ idummy = $VAROFFSET * 60
   set ana_datetime = ( `tick $gcm_nymd0 $gcm_nhms0 $idummy` )
 
   set this_hh0 = `echo $gcm_nhms0 | cut -c1-2`
   set this_hha = `echo $ana_datetime[2] | cut -c1-2`
+
+  # first cycle: no central JEDI analysis (no cubed backgrounds yet); with swell, still
+  # save this cycle's observations ($SWELL_OBS_SHARE) for the swell ensemble analysis
+  if ( -e $FVHOME/run/AGCM.BOOTSTRAP.rc.tmpl ) then
+     if ( "$jedi_mode" == "2" ) then
+        set drvlog = $FVWORK/$EXPID.jedi_drv.log.${gcm_nymd0}_${this_hh0}z.txt
+        swell_driver.csh $gcm_nymd0 $gcm_nhms0 $ana_datetime[1] $ana_datetime[2] obsonly |& tee -a $drvlog
+        set jedi_rc = $status
+        if ( ! -e $FVWORK/.DONE_swell_driver.csh.obsonly.$ana_datetime[1]$this_hha ) set jedi_rc = 1
+        if ( $jedi_rc ) then
+           echo "JEDI observations for the ensemble failed, aborting ..."
+           Call AbnormalExit_( 1 )
+        endif
+     endif
+     exit (0)  # only run the analysis from second cycle of experiment onwards
+  endif
 
   if ( ! $SKIPGSI && ! -e $FVHOME/run/AGCM.BOOTSTRAP.rc.tmpl ) then
      set this_log = $EXPID.ana_jo.log.${ana_datetime[1]}_${this_hha}z.txt

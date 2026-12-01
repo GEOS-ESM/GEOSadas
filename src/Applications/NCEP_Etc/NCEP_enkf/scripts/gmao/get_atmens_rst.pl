@@ -30,6 +30,7 @@ my %vopts = ( "verbose" => 1 );
     my ($pid, $pwd, $rdnperts_dates3_txt, $tarfile, $tarpath);
     my ($three_hr_sec, $ymd3, $yyyy3, @tarList, @tarListA);
     my (@labels, $ebkglfo_present, $ebkglfo );
+    my ($ebkgx, $ebkgx_present, $atmens_ebkgx_dir);
 
     my $fvbin = $FindBin::Bin;
     $fvroot = dirname($fvbin);
@@ -58,6 +59,10 @@ my %vopts = ( "verbose" => 1 );
         $ebkglfo_present = "yes" ;
         @labels = qw(stat ebkg ecbkg erst ebkglfo);
         }
+    # optional: cubed member backgrounds (bkg_clcv, read by JEDI/swell from atmens/ensbkgx)
+    $ebkgx = "$atmens_date_dir/$expid.atmens_ebkgx.${yyyymmdd}_${hh}z.tar";
+    $ebkgx_present = ( -e $ebkgx ) ? "yes" : "no";
+    push @labels, "ebkgx" if $ebkgx_present eq "yes";
     foreach $label (@labels) {
         $tarfile = "$expid.atmens_$label.${yyyymmdd}_${hh}z.tar";
         $tarpath = "$atmens_date_dir/$tarfile";
@@ -103,6 +108,24 @@ my %vopts = ( "verbose" => 1 );
     if ( $ebkglfo_present eq 'yes'  ) {
        rmtree($atmens_ebkglfo_dir) or die "Error; rmtree $atmens_ebkglfo_dir;";
       }
+
+    # ensbkgx: only for the members installed above (atmens/memNNN)
+    if ( $ebkgx_present eq 'yes' ) {
+        $atmens_ebkgx_dir = "$expid.atmens_ebkgx.${yyyymmdd}_${hh}z";
+        mkpath("ensbkgx", \%vopts) unless -d "ensbkgx";
+        mv_("$atmens_ebkgx_dir/ensbkgx/.no_archiving", "ensbkgx/.no_archiving")
+            if -e "$atmens_ebkgx_dir/ensbkgx/.no_archiving";
+        foreach $mem (<mem0*>) {
+            next unless -d $mem;
+            if ( -d "$atmens_ebkgx_dir/ensbkgx/$mem" ) {
+                mv_("$atmens_ebkgx_dir/ensbkgx/$mem", "ensbkgx/$mem");
+                rename_new("ensbkgx/$mem");
+            } else {
+                print "WARNING: $mem has no cubed backgrounds in $ebkgx\n";
+            }
+        }
+        rmtree($atmens_ebkgx_dir) or die "Error; rmtree $atmens_ebkgx_dir;";
+    }
 }
 
 #=======================================================================

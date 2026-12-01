@@ -2,10 +2,14 @@
 #
 # swell_driver.csh - central JEDI analysis of one ADAS cycle through swell
 #
-# usage: swell_driver.csh nymdb nhmsb nymda nhmsa
+# usage: swell_driver.csh nymdb nhmsb nymda nhmsa [obsonly]
 #
 #   nymdb nhmsb  beginning of the analysis window
 #   nymda nhmsa  analysis time
+#   obsonly      only step 1 and the observations for the ensemble analysis
+#                ($SWELL_OBS_SHARE, swell_obs_stage.csh + swell_obs_share.csh); used on
+#                the first cycle (AGCM.BOOTSTRAP), when no central JEDI analysis runs.
+#                Nothing is done when SWELL_ENSEMBLE=none.
 #
 # Called by GEOSdas.csm (JEDI_AnalysisRun_) when GEOSJEDI=2 (FVDAS_Run_Config).
 # Steps (each one restartable through its .DONE file):
@@ -20,8 +24,17 @@
 set myname = swell_driver.csh
 
 if ( $#argv < 4 ) then
-   echo "usage: $myname nymdb nhmsb nymda nhmsa"
+   echo "usage: $myname nymdb nhmsb nymda nhmsa [obsonly]"
    exit 1
+endif
+set obsonly = 0
+if ( $#argv > 4 ) then
+   if ( "$5" == "obsonly" ) then
+      set obsonly = 1
+   else
+      echo "${myname}: unknown option $5, aborting"
+      exit 1
+   endif
 endif
 
 set nymdb = $1
@@ -43,6 +56,14 @@ endif
 source $FVHOME/run/swell/swell_config.csh
 
 set donefile = $FVWORK/.DONE_${myname}.$yyyymmddhh
+if ( $obsonly ) then
+   set donefile = $FVWORK/.DONE_${myname}.obsonly.$yyyymmddhh
+   if ( "$SWELL_ENSEMBLE" == "none" ) then
+      echo "${myname}: obsonly: no swell ensemble (SWELL_ENSEMBLE=none), nothing to do"
+      touch $donefile
+      exit 0
+   endif
+endif
 if ( -e $donefile ) then
    echo "${myname}: already done"
    exit 0
@@ -74,6 +95,25 @@ else
       echo "${myname}: swell_gsi2ioda.csh failed, aborting"
       exit 1
    endif
+endif
+
+# --- first cycle: only the observations for the ensemble analysis ---------
+if ( $obsonly ) then
+   set obsdir = $JEDIWORK/swell_obs/${nymda}T${nhmsa}Z/geos_atmosphere
+   /bin/rm -rf $JEDIWORK/swell_obs
+   $mydir/swell_obs_stage.csh $nymdb $nhmsb $nymda $nhmsa $obsdir |& tee -a $FVWORK/$EXPID.jedi_g2i.log.$logtag.txt
+   if ( $status ) then
+      echo "${myname}: swell_obs_stage.csh failed, aborting"
+      exit 1
+   endif
+   $mydir/swell_obs_share.csh $nymda $nhmsa $obsdir |& tee -a $FVWORK/$EXPID.jedi_g2i.log.$logtag.txt
+   if ( $status ) then
+      echo "${myname}: swell_obs_share.csh failed, aborting"
+      exit 1
+   endif
+   touch $donefile
+   echo "${myname}: Complete (obsonly: observations for the ensemble analysis only)"
+   exit 0
 endif
 
 # --- 2. analysis -----------------------------------------------------------
