@@ -16,7 +16,8 @@ has a small override template holding only the values ADAS knows.
 | `swell_ana_central.csh` | role: central 3D-FGAT analysis (suite `3dfgat_atmos`), replaces `jedi_set.csh` + `jedi_run.csh` |
 | `swell_mkiau.csh` | analyses and IAU forcing from the JEDI increment(s) at each IAU time (`dyn_jediupd.x`, `mkiau.x`), replaces `jedi_mkiau.csh` |
 | `swell_upd4geos.csh` | GEOS uses the JEDI IAU forcing (and, in 4D-IAU, the JEDI `agcm09`/`ana09` and central analysis of the ensemble), replaces `jedi_upd4geos.csh` |
-| `swell_ana_atmens.csh` | role: ensemble analysis (EDA / GETKF); replaces `jedi_driver_atmens.csh` |
+| `swell_ana_atmens.csh` | role: ensemble analysis (EDA / GETKF), called by `swell_ens.j`; replaces `jedi_driver_atmens.csh` |
+| `swell_ens.j` | ensemble job (template, filled in by `fvsetup` into `$FVHOME/run/swell_ens.j`): `atm_ens.j` with `swell_ana_atmens.csh` in place of the GSI observer and EnKF |
 | `etc/convert_ncdiags.yaml.tmpl` | override for `swell_gsi2ioda.csh` |
 | `etc/central_3dfgat.yaml.tmpl`, `etc/central_slurm.yaml.tmpl` | override and slurm settings for `swell_ana_central.csh` |
 | `etc/atmens_{eda,getkf,getkf2}.yaml.tmpl`, `etc/atmens_slurm.yaml.tmpl` | overrides and slurm settings for `swell_ana_atmens.csh` |
@@ -31,11 +32,11 @@ the jobs read only that value. The two JEDI designs share no code: `GEOSJEDI=1`
 runs only `GEOSdas_App/jedi`, `GEOSJEDI=2` only `GEOSdas_App/swell`. `GEOSJEDI=3`
 and `4` are reserved (`fvsetup` stops); any other value means GSI only.
 
-| `GEOSJEDI` | `fvsetup` | central analysis (`GEOSdas.csm`) |
-|---|---|---|
-| 0 or unset | GSI only | none |
-| 1 | `setup_aanajedi.pl` → `run/jedi` | `jedi_driver.csh` |
-| 2 | `swell_setup.pl` → `run/swell` | `swell_driver.csh` (3D-FGAT) |
+| `GEOSJEDI` | `fvsetup` | central analysis (`GEOSdas.csm`) | ensemble job (submitted by the DAS job) |
+|---|---|---|---|
+| 0 or unset | GSI only | none | `atm_ens.j` (GSI EnKF) |
+| 1 | `setup_aanajedi.pl` → `run/jedi` | `jedi_driver.csh` | `atm_ens.j` (`jedi_driver_atmens.csh`, its own gate) |
+| 2 | `swell_setup.pl` → `run/swell` | `swell_driver.csh` (3D-FGAT) | `swell_ens.j` (`swell_ana_atmens.csh`) |
 
 New experiments always get `setenv GEOSJEDI <value>` in `FVDAS_Run_Config`, so a
 `GEOSJEDI` exported in the shell that submits the job does not matter. An
@@ -70,12 +71,27 @@ The three paths have no built-in default (`$SWELL_VENV`, `$SWELL_SRC` and
       if ( ! $?SWELL_STATIC_FILES )  setenv SWELL_STATIC_FILES  <-jedistatic DIR>
       if ( ! $?SWELL_CENTRAL_CRES )  setenv SWELL_CENTRAL_CRES  91
       if ( ! $?SWELL_SLURM_ACCOUNT ) setenv SWELL_SLURM_ACCOUNT <group>
+      # with the ensemble on (hyb_ens >= 3):
+      if ( ! $?SWELL_ENSEMBLE )      setenv SWELL_ENSEMBLE      eda    (jedi_ens_scheme 1; 2: getkf2)
+      if ( ! $?SWELL_ENS_CRES )      setenv SWELL_ENS_CRES      91
+      if ( ! $?SWELL_ENS_NMEM )      setenv SWELL_ENS_NMEM      <jedi_ens_member>
 
   `swell_config.csh` reads it ahead of its own defaults: environment >
   `swell_exp.csh` > `swell_config.csh`;
 - `$FVHOME/run/swell/mkiau.rc.tmpl`: `etc/swell/mkiau.rc.tmpl` with the AGCM grid filled in;
 - `fcst/rst4fcst.acq` acquires the JEDI IAU (`jedi_agcmrst`) in place of the
   GSI IAU (`agcm_import_rst`); the restart line stays.
+
+With the ensemble on, also:
+
+- `$FVHOME/run/swell_ens.j`: from `$FVROOT/bin/swell_ens.j`, filled in as `atm_ens.j`;
+  the DAS job submits it in place of `atm_ens.j`;
+- `$FVHOME/atmens/ensbkgx/memNNN`: the cubed member backgrounds of the initial
+  ensemble, from `<archive>/atmens/Y%Y/M%m/<src>.atmens_ebkgx.<date>.tar` of the
+  experiment archive given for the ensemble restarts (`swell_setup.pl -ebkgx`);
+  with the restarts installed later, they have to be provided by hand;
+- `jedi_ens_member` (default: the number of installed members) must match the
+  members in `$FVHOME/atmens`.
 
 The central analysis is 3D-FGAT with climatological B, also when the ensemble
 is on (`hyb_ens >= 3`; hybrid through swell is still to come). `SKIPGSI` needs
@@ -140,7 +156,15 @@ tars below keep the names of the jedi layer, so the archive rules are unchanged.
 Processor layout and GSIBEC grid follow from `SWELL_CENTRAL_CRES` (table in
 `swell_ana_central.csh`; any `SWELL_CENTRAL_*` already set wins).
 
-## Ensemble analysis data flow (swell_ana_atmens.csh)
+## Ensemble analysis (swell_ens.j, swell_ana_atmens.csh)
+
+`swell_ens.j` is `atm_ens.j` (`NCEP_Etc/NCEP_enkf/scripts/gmao`) without the GSI
+observer and EnKF analysis and without the `GEOSJEDI=1` ensemble; all other steps
+(AOD, LDAS, inflation, `post_eana.csh` recentering, `atmos_ens2gcm.csh`,
+`gcm_ensemble.csh`, `post_egcm.csh`, archiving, resubmitting the DAS job) call the
+same `NCEP_enkf` scripts, unchanged. `ATMENS_ENSQRF=0` (no observer, no OmA
+statistics). Not supported: the EDAS scheduler, `eanaonly` and ensemble-only runs.
+The swell ensemble analysis runs from the first cycle on.
 
 | | |
 |---|---|

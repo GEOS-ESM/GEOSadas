@@ -347,6 +347,8 @@
 #                      3 and 4 reserved; -jedistatic option
 # 03Dec2026 Yu         GEOSJEDI=2: GEOS-JEDI prompts (get_jedi_info) and the swell layer
 #                      (set_swell, swell_setup.pl)
+# 03Dec2026 Yu         GEOSJEDI=2: swell ensemble analysis (set_swell_atmens); the DAS job
+#                      submits run/swell_ens.j in place of atm_ens.j
 #-------------------------------------------------------------------------
 use Cwd qw(abs_path cwd);
 use English;
@@ -400,6 +402,7 @@ my ($skipgsi);
 my ($jedi_ensrpy, $jedi_exprpy);
 my ($geosjedi, $jedistatic);
 my ($jedi_ens_scheme, $jedi_ens_member, $swell_venv, $swell_src, $jedi_build, $jedi_src);
+my ($aens_src_arcdir);
 
 my ($sysfile, $nodeflg);
 my (@rmTilde);
@@ -655,6 +658,7 @@ $ENV{"PATH"} = $FindBin::Bin .":$ENV{PATH}";
      # GEOSdas_App/jedi was installed by set_geosjedi() (setup_aanajedi.pl)
   } elsif ( $geosjedi eq 2 ) {
      set_swell();
+     set_swell_atmens() if ( $hyb_ens >= 3 );
   }
 
 # Save inputs
@@ -3812,7 +3816,7 @@ sub set_geosjedi_1 {
 # 3. GEOSJEDI=1: no prompts (yet); GEOSdas_App/jedi keeps its own settings.
 #=======================================================================
 sub get_jedi_info {
-    my ($dflt);
+    my ($dflt, @enslist);
 
     $jedi_ens_scheme = 1;      # 1: EDA, 2: GETKF
     $jedi_ens_member = 32;
@@ -3837,6 +3841,12 @@ EOF
                                       sub { $_[0] =~ /^[12]$/ },
                                       "jedi_ens_scheme must be 1 (EDA) or 2 (GETKF)");
 
+        @enslist = (<$fvhome/atmens/mem???>);
+        if ( scalar(@enslist) > 0 ) {
+            $jedi_ens_member = scalar(@enslist);
+        } elsif ( $atm_nens_input ) {
+            $jedi_ens_member = $atm_nens_input;
+        }
         $jedi_ens_member = query_jedi("  jedi_ens_member?", $jedi_ens_member,
                                       sub { $_[0] =~ /^\d+$/ and $_[0] > 0 },
                                       "jedi_ens_member must be a positive integer");
@@ -3943,6 +3953,61 @@ sub set_swell {
     swell_setup( join(" ", map { "-set $_" } @set)
                . " -mkiau $agcm_im," . 6*$agcm_im . ",$vres"
                . " -rst4fcst $acqloc,$expid" );
+    return 0;
+}
+
+#=======================================================================
+# name - set_swell_atmens
+# purpose - GEOSJEDI=2: swell ensemble analysis (swell_ana_atmens.csh), run by
+#           $FVHOME/run/swell_ens.j, which the DAS job submits in place of
+#           atm_ens.j; jedi_ens_scheme 1 (EDA) -> eda_atmos,
+#           2 (GETKF) -> localensembleda_2steps
+#=======================================================================
+sub set_swell_atmens {
+    my ($cres, %method, @enslist, $nens, $args, $src, $dst, $line, $strvar);
+
+    if ( $aens_replay eq "yes" ) {
+        print "\n  Replayed ensemble: no swell ensemble analysis to set up\n\n";
+        return 0;
+    }
+
+    $cres = $aens_im + 1;
+    die ">>> ERROR <<< no swell ensemble analysis layout for a $aens_res ensemble\n"
+        unless ( $aens_ocn eq "C" and grep { $_ == $cres } ( 13, 25, 91, 181 ) );
+
+    @enslist = (<$fvhome/atmens/mem???>);
+    $nens = scalar(@enslist);
+    if ( $nens > 0 and $nens != $jedi_ens_member ) {
+        die ">>> ERROR <<< $nens ensemble members installed in $fvhome/atmens,"
+          . " but jedi_ens_member = $jedi_ens_member\n";
+    }
+
+    %method = ( 1 => "eda", 2 => "getkf2" );
+    $args = "-set SWELL_ENSEMBLE=$method{$jedi_ens_scheme}"
+          . " -set SWELL_ENS_CRES=$cres"
+          . " -set SWELL_ENS_NMEM=$jedi_ens_member";
+    if ( $aens_src_arcdir ) {
+        $args .= " -ebkgx $aens_src_arcdir,$expid,$nymdb,$hhb";
+    } else {
+        print "\n  NOTE: with the ensemble restarts installed later, also provide the cubed member\n"
+            .   "        backgrounds in $fvhome/atmens/ensbkgx/memNNN (swell ensemble analysis)\n\n";
+    }
+    swell_setup($args);
+
+    # ensemble job script, filled in as atm_ens.j (set_atmens)
+    $src = "$fvbin/swell_ens.j";
+    $dst = "$fvhome/run/swell_ens.j";
+    open(TMPL, "< $src") or die ">>> ERROR <<< cannot read $src: $!\n";
+    open(JOB,  "> $dst") or die ">>> ERROR <<< cannot write $dst: $!\n";
+    while ( $line = <TMPL> ) {
+        foreach $strvar ( keys %replace ) { $line =~ s/$strvar/$replace{$strvar}/g }
+        die ">>> ERROR <<< unresolved placeholder in $src: $line" if ( $line =~ />>>\w+<<</ );
+        print JOB $line;
+    }
+    close(TMPL);
+    close(JOB);
+    chmod(0755, $dst);
+    print "set_swell_atmens: $dst\n";
     return 0;
 }
 
@@ -4092,6 +4157,9 @@ EOF
       print("$cmd\n");
       system($cmd);
       $atm_nens_install = 'yes' ;
+      if ( $geosjedi eq 2 ) {
+         $aens_src_arcdir = $src_arcdir;   # cubed member backgrounds (set_swell_atmens)
+      }
   } else { 
       # $src_arcdir == 'later' (user wants to provide atm ens restarts later) 
       $dflt = 32 ;
@@ -9379,10 +9447,19 @@ end # while: loop over fvDAS run segments
          if (-e \$FVHOME/run/\${EXPID}_scheduler.j ) then
             touch \$FVHOME/.DONE_MEM001_ddas.\$yyyymmddhh
          else
+            # ensemble job: GEOSJEDI=2 (FVDAS_Run_Config) runs swell_ens.j in place of atm_ens.j
+            set ensjob = \$FVHOME/run/atm_ens.j
+            if ( \$?GEOSJEDI ) then
+               if ( "\$GEOSJEDI" == "1" ) then
+                  set ensjob = \$FVHOME/run/atm_ens.j
+               else if ( "\$GEOSJEDI" == "2" ) then
+                  set ensjob = \$FVHOME/run/swell_ens.j
+               endif
+            endif
             if ( \$BATCH_SUBCMD == "sbatch" ) then
-               sbatch -d afterany:\${SLURM_JOBID} \$FVHOME/run/atm_ens.j
+               sbatch -d afterany:\${SLURM_JOBID} \$ensjob
             else
-               qsub -W depend=afterany:\${PBS_JOBID} \$FVHOME/run/atm_ens.j
+               qsub -W depend=afterany:\${PBS_JOBID} \$ensjob
             endif
          endif
       else

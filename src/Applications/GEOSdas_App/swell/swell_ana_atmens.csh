@@ -7,8 +7,9 @@
 #   nymdb nhmsb  beginning of the analysis window
 #   nymda nhmsa  analysis time (middle of the window)
 #
-# Replaces jedi_driver_atmens.csh. Method from SWELL_ENSEMBLE, and the lat-lon member
-# increments (analysis/memNNN/<suite>.inc.eta.<date>.nc4) it gives:
+# Called by swell_ens.j (GEOSJEDI=2); replaces jedi_driver_atmens.csh. Method from
+# SWELL_ENSEMBLE, and the lat-lon member increments (analysis/memNNN/<suite>.inc.eta.<date>.nc4)
+# it gives:
 #   eda     swell eda_atmos               made here: analysis - background (fv3jedi_diffstates.x),
 #                                         since swell writes the member analyses
 #                                         (eda_atmos.ana.ceta.<date>.nc4) on the cubed sphere only
@@ -144,6 +145,13 @@ set members = ( `find -H $ATMENSLOC -maxdepth 1 -name "mem[0-9][0-9][0-9]" | sor
 if ( $#members == 0 ) then
    echo "${myname}: no member directories in $ATMENSLOC, aborting"
    exit 1
+endif
+# SWELL_ENS_NMEM (swell_exp.csh, fvsetup jedi_ens_member) must match the installed members
+if ( $?SWELL_ENS_NMEM ) then
+   if ( "$SWELL_ENS_NMEM" != "$#members" ) then
+      echo "${myname}: $#members member directories in $ATMENSLOC, but SWELL_ENS_NMEM=$SWELL_ENS_NMEM, aborting"
+      exit 1
+   endif
 endif
 setenv SWELL_ENS_NMEM $#members
 echo "${myname}: $SWELL_ENSEMBLE ($suite), $#members members, C$SWELL_ENS_CRES layout ${SWELL_ENS_NPX}x${SWELL_ENS_NPY}x6 = $ntasks tasks on $nodes node(s)"

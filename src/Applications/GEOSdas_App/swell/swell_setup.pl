@@ -4,6 +4,7 @@
 #
 # usage: swell_setup.pl -fvhome DIR -fvroot DIR [-set KEY=VALUE ...]
 #                       [-mkiau IM,JM,LM] [-rst4fcst ARCHIVE,EXPID]
+#                       [-ebkgx EXPARCDIR,EXPID,YYYYMMDD,HH]
 #
 #   (always)            copy $FVROOT/etc/swell/swell_config.csh, unchanged, to $FVHOME/run/swell
 #   -set KEY=VALUE      experiment setting written to $FVHOME/run/swell/swell_exp.csh
@@ -12,6 +13,11 @@
 #                       with @AGCM_IM, @AGCM_JM, @AGCM_LM filled in for the AGCM grid
 #   -rst4fcst ARCH,EXP  in $FVHOME/fcst/rst4fcst.acq, replace the GSI IAU (agcm_import_rst)
 #                       by the JEDI IAU archive (jedi_agcmrst); the restart line stays
+#   -ebkgx ARC,EXP,D,H  cubed member backgrounds of the initial ensemble (read by
+#                       swell_ana_atmens.csh on the first cycle): from the archive tar
+#                       ARC/atmens/Y%Y/M%m/<src>.atmens_ebkgx.D_Hz.tar (<src> = basename
+#                       of ARC) into $FVHOME/atmens/ensbkgx/memNNN, for the members
+#                       installed in $FVHOME/atmens, file names renamed <src>. -> EXP.
 #
 # swell_exp.csh holds the experiment settings as "if ( ! $?KEY ) setenv KEY VALUE", so
 # they can still be overridden from the environment at run time; swell_config.csh
@@ -20,17 +26,19 @@
 
 use strict;
 use warnings;
+use File::Basename qw(basename);
 use File::Compare qw(compare);
 use File::Copy qw(copy);
-use File::Path qw(make_path);
+use File::Path qw(make_path remove_tree);
 use Getopt::Long;
 
-my ($fvhome, $fvroot, @sets, $mkiau, $rst4fcst);
+my ($fvhome, $fvroot, @sets, $mkiau, $rst4fcst, $ebkgx);
 GetOptions( "fvhome=s"   => \$fvhome,
             "fvroot=s"   => \$fvroot,
             "set=s"      => \@sets,
             "mkiau=s"    => \$mkiau,
-            "rst4fcst=s" => \$rst4fcst ) or usage();
+            "rst4fcst=s" => \$rst4fcst,
+            "ebkgx=s"    => \$ebkgx ) or usage();
 usage() unless ( $fvhome and $fvroot );
 
 my $etc    = "$fvroot/etc/swell";
@@ -41,6 +49,7 @@ install_config();
 set_exp(@sets) if @sets;
 install_mkiau($mkiau) if $mkiau;
 add_rst4fcst($rst4fcst) if $rst4fcst;
+restore_ebkgx($ebkgx) if $ebkgx;
 exit 0;
 
 #-----------------------------------------------------------------------------------------
@@ -132,8 +141,60 @@ sub add_rst4fcst {
 }
 
 #-----------------------------------------------------------------------------------------
+sub restore_ebkgx {
+    my ($arg) = @_;
+    my ($exparcdir, $newid, $ymd, $hh) = split(/,/, $arg);
+    die ">>> ERROR <<< bad -ebkgx '$arg' (expected EXPARCDIR,EXPID,YYYYMMDD,HH)\n"
+        unless ( $exparcdir and $newid and $ymd and defined($hh) );
+    my ($yyyy, $mm) = ( $ymd =~ /^(\d{4})(\d{2})\d{2}$/ );
+    die ">>> ERROR <<< bad date in -ebkgx '$arg'\n" unless ( $yyyy and $hh =~ /^\d{2}$/ );
+
+    $exparcdir =~ s|/+$||;
+    my $oldid  = basename($exparcdir);
+    my $tag    = "${ymd}_${hh}z";
+    my $tar    = "$exparcdir/atmens/Y$yyyy/M$mm/$oldid.atmens_ebkgx.$tag.tar";
+    my $atmens = "$fvhome/atmens";
+
+    unless ( -e $tar ) {
+        print "swell_setup.pl: WARNING: no $tar;\n"
+            . "swell_setup.pl: WARNING: provide $atmens/ensbkgx/memNNN before the first cycle\n";
+        return;
+    }
+    die ">>> ERROR <<< no ensemble directory $atmens\n" unless ( -d $atmens );
+    chdir($atmens) or die ">>> ERROR <<< cannot cd to $atmens: $!\n";
+
+    my $untar = "$fvroot/bin/parallel-untar.py";
+    my $cmd   = ( -x $untar ) ? "$untar $tar 16" : "tar -xf $tar";
+    print "swell_setup.pl: $cmd\n";
+    system($cmd) == 0 or die ">>> ERROR <<< failed: $cmd\n";
+
+    my $src = "$oldid.atmens_ebkgx.$tag/ensbkgx";
+    die ">>> ERROR <<< no $src in $tar\n" unless ( -d $src );
+    make_path("ensbkgx");
+    system("touch ensbkgx/.no_archiving");
+
+    my $nmem = 0;
+    foreach my $mem ( sort glob("mem[0-9][0-9][0-9]") ) {
+        next unless ( -d $mem );
+        unless ( -d "$src/$mem" ) {
+            print "swell_setup.pl: WARNING: $mem has no cubed backgrounds in $tar\n";
+            next;
+        }
+        make_path("ensbkgx/$mem");
+        foreach my $f ( glob("$src/$mem/*") ) {
+            (my $new = basename($f)) =~ s/^\Q$oldid\E\./$newid./;
+            rename($f, "ensbkgx/$mem/$new") or die ">>> ERROR <<< cannot move $f: $!\n";
+        }
+        $nmem++;
+    }
+    remove_tree("$oldid.atmens_ebkgx.$tag");
+    print "swell_setup.pl: $atmens/ensbkgx: cubed backgrounds of $nmem member(s) from $tar\n";
+}
+
+#-----------------------------------------------------------------------------------------
 sub usage {
     print "usage: swell_setup.pl -fvhome DIR -fvroot DIR [-set KEY=VALUE ...]\n"
-        . "                      [-mkiau IM,JM,LM] [-rst4fcst ARCHIVE,EXPID]\n";
+        . "                      [-mkiau IM,JM,LM] [-rst4fcst ARCHIVE,EXPID]\n"
+        . "                      [-ebkgx EXPARCDIR,EXPID,YYYYMMDD,HH]\n";
     exit 1;
 }

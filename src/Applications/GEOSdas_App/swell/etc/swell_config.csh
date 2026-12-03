@@ -119,10 +119,11 @@ endif
 if ( ! $?SWELL_OBS_SHARE_KEEP ) setenv SWELL_OBS_SHARE_KEEP 4
 
 # ---------------------------------------------------------------------------
-# Ensemble analysis (GEOSJEDI=2: atm_ens.j runs swell_ana_atmens.csh)
+# Ensemble analysis (GEOSJEDI=2: swell_ens.j runs swell_ana_atmens.csh)
 # ---------------------------------------------------------------------------
-# none: GSI EnKF; eda: eda_atmos; getkf: localensembleda;
-# getkf2: localensembleda_2steps
+# SWELL_ENSEMBLE (swell_exp.csh; fvsetup jedi_ens_scheme 1 -> eda, 2 -> getkf2):
+# eda: eda_atmos; getkf: localensembleda; getkf2: localensembleda_2steps;
+# none: no ensemble analysis (no hybrid ensemble)
 if ( ! $?SWELL_ENSEMBLE ) setenv SWELL_ENSEMBLE none
 
 # SWELL_ENS_CRES (swell_exp.csh): cubed-sphere resolution of the ensemble backgrounds
