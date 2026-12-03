@@ -5,6 +5,7 @@
 # revision history
 # 30Apr2009  Stassi  initial version
 # 28Aug2009  Stassi  Update for pleiades
+# 03Dec2026  Yu      Write GEOSJEDI (0: GSI, 1: GEOSdas_App/jedi, 2: GEOSdas_App/swell)
 #=======================================================================
 use strict;
 
@@ -25,7 +26,7 @@ my ($FVSHARE, $SHARE, $REM_GRADS_CONFIG, $G5MGRAM, $LATS4DLOC, $FVBIN,
 my ($FVROOT_PORTAL, $RC_LOC, $RTAG, $ANAID, $CASE, $ERR, $ERROR_EXP,
     $FCHOME, $FCSTAGE, $FERR, $FVDOLMS, $FVGROUP, $FVPLOTS, $FVSCRA,
     $FVSILO, $FVSPOOL, $FVSTAGE, $FVWORK, $GRADS_CONFIG, $LIBSZ, $MONTHLY_X);
-my ($ACFTBIAS, $NEWRADBC);
+my ($ACFTBIAS, $NEWRADBC, $GEOSJEDI);
 my (%vv);
 
 # main program
@@ -110,6 +111,7 @@ sub init {
     $PYRADMON          = $ENV{"PYRADMON"};
     $RUN_QUADS         = $ENV{"RUN_QUADS"};
     $SKIPGSI           = $ENV{"SKIPGSI"};
+    $GEOSJEDI          = $ENV{"GEOSJEDI"};
     $VTRACK            = $ENV{"VTRACK"};
     $VTXLEVS           = $ENV{"VTXLEVS"};
     $VTXRELOC          = $ENV{"VTXRELOC"};
@@ -351,6 +353,10 @@ sub writefile {
     print RUNCONF "setenv NEWRADBC \"$NEWRADBC\"\n";
     print RUNCONF "setenv ANGLEBC \"$NEWRADBC\"\n";
     print RUNCONF "setenv SKIPGSI $SKIPGSI\n" if $SKIPGSI;
+    if ( defined($GEOSJEDI) and $GEOSJEDI ne "" ) {
+        print RUNCONF "# JEDI analysis: 0 = none (GSI), 1 = GEOSdas_App/jedi, 2 = GEOSdas_App/swell\n";
+        print RUNCONF "setenv GEOSJEDI $GEOSJEDI\n";
+    }
 
     print RUNCONF "\numask 022\n";
     print RUNCONF "limit stacksize unlimited\n";

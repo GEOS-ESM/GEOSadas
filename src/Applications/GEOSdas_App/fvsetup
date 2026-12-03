@@ -342,6 +342,13 @@
 # 19Jul2018 Wargan     Additions for OMPS
 # 2022,2024 sqz        Additions for LADAS 
 # 2025      sqz        integrated setup for LADAS 
+# 03Dec2026 Yu         GEOSJEDI switch, from the environment and written to FVDAS_Run_Config:
+#                      1 = JEDI (GEOSdas_App/jedi), 2 = JEDI via swell (GEOSdas_App/swell),
+#                      3 and 4 reserved; -jedistatic option
+# 03Dec2026 Yu         GEOSJEDI=2: GEOS-JEDI prompts (get_jedi_info) and the swell layer
+#                      (set_swell, swell_setup.pl)
+# 03Dec2026 Yu         GEOSJEDI=2: swell ensemble analysis (set_swell_atmens); the DAS job
+#                      submits run/swell_ens.j in place of atm_ens.j
 #-------------------------------------------------------------------------
 use Cwd qw(abs_path cwd);
 use English;
@@ -393,6 +400,9 @@ my ($coupled, $ores, $mometc);
 my ($o_servers,$bckend_wrts, $xncpus, $ncpus_per_node);
 my ($skipgsi);
 my ($jedi_ensrpy, $jedi_exprpy);
+my ($geosjedi, $jedistatic);
+my ($jedi_ens_scheme, $jedi_ens_member, $swell_venv, $swell_src, $jedi_build, $jedi_src);
+my ($aens_src_arcdir);
 
 my ($sysfile, $nodeflg);
 my (@rmTilde);
@@ -480,6 +490,16 @@ $ENV{"PATH"} = $FindBin::Bin .":$ENV{PATH}";
   $skipgsi = 0;
   if ( $ENV{"SKIPGSI"} ) {
      $skipgsi = 1;
+  }
+
+# GEOS-JEDI, from the environment only: 1 = JEDI (GEOSdas_App/jedi),
+# 2 = JEDI via swell (GEOSdas_App/swell), 3 and 4 reserved; else 0 (GSI)
+  $geosjedi = 0;
+  if ( defined($ENV{"GEOSJEDI"}) and $ENV{"GEOSJEDI"} =~ /^[1-4]$/ ) {
+     $geosjedi = $ENV{"GEOSJEDI"};
+  }
+  if ( $geosjedi eq 3 or $geosjedi eq 4 ) {
+     die ">>> ERROR <<< GEOSJEDI=$geosjedi is reserved, not implemented\n";
   }
 
 # Assorted defaults
@@ -630,6 +650,17 @@ $ENV{"PATH"} = $FindBin::Bin .":$ENV{PATH}";
   print "$cmd\n";
   system($cmd);
 
+# GEOS-JEDI options: these must be the last query() calls, so that older
+# input files (which end before these prompts) replay unchanged
+# ----------------------------------------------------------------------
+  get_jedi_info();
+  if ( $geosjedi eq 1 ) {
+     # GEOSdas_App/jedi was installed by set_geosjedi() (setup_aanajedi.pl)
+  } elsif ( $geosjedi eq 2 ) {
+     set_swell();
+     set_swell_atmens() if ( $hyb_ens >= 3 );
+  }
+
 # Save inputs
 # -----------
   save_inputs();
@@ -709,6 +740,9 @@ sub set_inputparams {
 #               =3 for third-deg sensitivity test
 # => check:     use when calling fvsetup from the checkinput script
 # => header=s:  header for input file
+# => jedistatic=s: JEDI static-files directory; GEOSJEDI=1: passed to
+#                  setup_aanajedi.pl -jedistatic; GEOSJEDI=2: required,
+#                  SWELL_STATIC_FILES in $FVHOME/run/swell/swell_exp.csh
 # => setupfile: file to copy to expid directory (set note below)
 # => runjob:    use when calling fvsetup from the runjob script
 # => save:      default value for $saveFLG used in write_saved_inputs()
@@ -738,15 +772,16 @@ sub get_runtime_values {
         $fvsetupflags .= " $_";
     }
 
-    GetOptions( "agcm"        => \$agcm_rst_flg,
-                "sensdeg=i"   => \$sensdeg,
-                "check"       => \$checkFLG,
-                "dbqueue|dbq" => \$dbqueue,
-                "header=s"    => \@otherheaders,
-                "setupfile=s" => \%setupfile,
-                "runjob"      => \$runjobFLG,
-                "save=i"      => \$saveFLG,
-                "stop"        => \$stopFLG);
+    GetOptions( "agcm"         => \$agcm_rst_flg,
+                "sensdeg=i"    => \$sensdeg,
+                "check"        => \$checkFLG,
+                "dbqueue|dbq"  => \$dbqueue,
+                "header=s"     => \@otherheaders,
+                "jedistatic=s" => \$jedistatic,
+                "setupfile=s"  => \%setupfile,
+                "runjob"       => \$runjobFLG,
+                "save=i"       => \$saveFLG,
+                "stop"         => \$stopFLG);
     $sensdeg = 1 unless ($sensdeg and $sensdeg eq "3");
     $runjobFLG = 1 if $checkFLG;
     $saveFLG = 1 unless $saveFLG == 2;
@@ -850,7 +885,7 @@ sub defaults {
                    vtrack.rc
                    vtx.ctl.tmpl );
 
-  if ( $ENV{"GEOSJEDI"} ) {
+  if ( $geosjedi eq 1 or $geosjedi eq 2 ) {
      @a3dvr_files = qw ( Chem_Registry_apert.rc
                          GSI_GridComp.rc.tmpl
                          jedi_gsi.rc.tmpl
@@ -3706,9 +3741,26 @@ EOF
 }
 
 #=======================================================================
+# name - set_geosjedi
+# purpose - GEOSJEDI=1: install GEOSdas_App/jedi (setup_aanajedi.pl);
+#           GEOSJEDI=2: GEOSdas_App/swell is installed by set_swell(),
+#           after the GEOS-JEDI prompts at the end of fvsetup
+#=======================================================================
 sub set_geosjedi {
 
-  if ( ! $ENV{GEOSJEDI} ) { return 0 };
+  if ( $geosjedi eq 1 ) {
+     return set_geosjedi_1();
+  } elsif ( $geosjedi eq 2 ) {
+     return 0;
+  }
+  return 0;
+}
+
+#=======================================================================
+# name - set_geosjedi_1
+# purpose - GEOSJEDI=1: install GEOSdas_App/jedi (setup_aanajedi.pl)
+#=======================================================================
+sub set_geosjedi_1 {
 
   $nogsi = " ";
   if ( $skipgsi ) { 
@@ -3728,6 +3780,10 @@ sub set_geosjedi {
      $xtra4jedi = "-ensrpy $jedi_ensrpy -exprpy $jedi_exprpy";
   }
   $jediopts = "-fvhome $fvhome -iodadir $iodadir -archive $acqloc -gcmres $agcm_im $nogsi $xtra4jedi";
+  if ( $jedistatic ) {
+     die ">>> ERROR <<< JEDI static directory not found: $jedistatic\n" unless ( -d $jedistatic );
+     $jediopts .= " -jedistatic $jedistatic";
+  }
 
   if ( $ENV{JEDI_ATMVAR_SCHEME} ) {
       $jedivar = $ENV{JEDI_ATMVAR_SCHEME};
@@ -3747,6 +3803,227 @@ sub set_geosjedi {
 
   return 0 ;
 }
+
+#=======================================================================
+# name - get_jedi_info
+# purpose - GEOS-JEDI prompts
+#
+# Notes:
+# 1. These must be the LAST query() calls in fvsetup, so that older input
+#    files (which end before these prompts) replay unchanged.
+# 2. GEOSJEDI comes from the environment: it is shown as if answered,
+#    but it is neither read nor saved in the input file.
+# 3. GEOSJEDI=1: no prompts (yet); GEOSdas_App/jedi keeps its own settings.
+#=======================================================================
+sub get_jedi_info {
+    my ($dflt, @enslist);
+
+    $jedi_ens_scheme = 1;      # 1: EDA, 2: GETKF
+    $jedi_ens_member = 32;
+    $swell_venv = "";
+    $swell_src  = "";
+    $jedi_build = "";
+    $jedi_src   = "";
+
+    if ( $geosjedi eq 1 ) {
+        # no GEOS-JEDI prompts for GEOSdas_App/jedi
+    } elsif ( $geosjedi eq 2 ) {
+        print <<"EOF";
+
+-----------------
+GEOS-JEDI Options
+-----------------
+
+  GEOSJEDI = 2:JEDI via swell, 1:JEDI or 0:GSI? $geosjedi   (from the environment)
+EOF
+
+        $jedi_ens_scheme = query_jedi("  jedi_ens_scheme = 1:EDA or 2:GETKF?", $jedi_ens_scheme,
+                                      sub { $_[0] =~ /^[12]$/ },
+                                      "jedi_ens_scheme must be 1 (EDA) or 2 (GETKF)");
+
+        @enslist = (<$fvhome/atmens/mem???>);
+        if ( scalar(@enslist) > 0 ) {
+            $jedi_ens_member = scalar(@enslist);
+        } elsif ( $atm_nens_input ) {
+            $jedi_ens_member = $atm_nens_input;
+        }
+        $jedi_ens_member = query_jedi("  jedi_ens_member?", $jedi_ens_member,
+                                      sub { $_[0] =~ /^\d+$/ and $_[0] > 0 },
+                                      "jedi_ens_member must be a positive integer");
+
+        $dflt = ( defined($ENV{"SWELL_VENV"}) ) ? $ENV{"SWELL_VENV"} : "";
+        $swell_venv = query_jedi("  swell venv?", $dflt,
+                                 sub { $_[0] ne "" and -e "$_[0]/bin/activate.csh" and -x "$_[0]/bin/swell" },
+                                 "no bin/activate.csh and bin/swell in the swell venv", 1);
+
+        $dflt = ( defined($ENV{"SWELL_SRC"}) ) ? $ENV{"SWELL_SRC"} : "";
+        $swell_src = query_jedi("  swell source directory?", $dflt,
+                                sub { $_[0] ne "" and -d $_[0] },
+                                "swell source directory not found", 1);
+
+        $dflt = ( defined($ENV{"SWELL_JEDI_BUILD"}) ) ? $ENV{"SWELL_JEDI_BUILD"} : "";
+        $jedi_build = query_jedi("  JEDI build directory?", $dflt,
+                                 sub { $_[0] ne "" and -d "$_[0]/bin" and -e "$_[0]/CMakeCache.txt" },
+                                 "no bin/ and CMakeCache.txt in the JEDI build directory", 1);
+        $jedi_src = jedi_source_dir($jedi_build);
+    }
+    return 0;
+}
+
+#=======================================================================
+# name - query_jedi
+# purpose - query() and check the answer; a rejected answer is not saved
+#           in the input file; abort after 3 rejected answers (1 if runjob)
+#
+# Note: with $savefull, the answer is saved in full even when it is the
+#       default (e.g. a path offered from the environment)
+#=======================================================================
+sub query_jedi {
+    my ($prompt, $dflt, $check, $what, $savefull) = @_;
+    my ($ans, $try, $limit);
+
+    $limit = ( $runjobFLG ) ? 1 : 3;
+    for $try (1..$limit) {
+        $ans = query($prompt, $dflt);
+        if ( &$check($ans) ) {
+            $fvANS1[$#fvANS1] = $ans if ( $savefull );
+            return $ans;
+        }
+
+        pop @fvprompt; pop @fvANS1; pop @fvANS2;
+        print "\n  WARNING ($try/$limit): $what: '$ans'\n\n";
+    }
+    die ">>> ERROR <<< $what: '$ans'\n";
+}
+
+#=======================================================================
+# name - jedi_source_dir
+# purpose - JEDI source directory of a JEDI build (its CMakeCache.txt)
+#=======================================================================
+sub jedi_source_dir {
+    my ($build) = @_;
+    my ($cache, $src, $home, $line);
+
+    $cache = "$build/CMakeCache.txt";
+    open(CACHE, "< $cache") or die ">>> ERROR <<< cannot read $cache: $!\n";
+    while ( $line = <CACHE> ) {
+        $src  = $1 if ( $line =~ /^jedi-bundle_SOURCE_DIR:\w+=(.*?)\s*$/ );
+        $home = $1 if ( $line =~ /^CMAKE_HOME_DIRECTORY:\w+=(.*?)\s*$/ );
+    }
+    close(CACHE);
+    $src = $home unless ( $src );
+    die ">>> ERROR <<< no JEDI source directory found in $cache\n" unless ( $src and -d $src );
+    return $src;
+}
+
+#=======================================================================
+# name - set_swell
+# purpose - GEOSJEDI=2: install the swell layer (GEOSdas_App/swell/README.md):
+#           3D-FGAT central analysis (swell_driver.csh, from GEOSdas.csm),
+#           JEDI IAU forcing, and the forecast acquiring that IAU
+#=======================================================================
+sub set_swell {
+    my ($cres, @set);
+
+    die ">>> ERROR <<< GEOSJEDI=2 needs the JEDI static files: fvsetup -jedistatic DIR\n"
+        unless ( $jedistatic );
+    die ">>> ERROR <<< JEDI static directory not found: $jedistatic\n" unless ( -d $jedistatic );
+    if ( $hyb_ens >= 3 ) {
+        print "\n  NOTE: GEOSJEDI=2: the central JEDI analysis is 3D-FGAT with climatological B\n"
+            .   "        (hybrid is not available through swell yet)\n\n";
+    }
+
+    $cres = $bjedi_im + 1;
+    die ">>> ERROR <<< no swell central analysis layout for C$bjedi_im backgrounds\n"
+        unless ( grep { $_ == $cres } ( 13, 25, 91, 181, 361, 721 ) );
+
+    @set = ( "SWELL_VENV=$swell_venv",
+             "SWELL_SRC=$swell_src",
+             "SWELL_JEDI_BUILD=$jedi_build",
+             "SWELL_JEDI_SRC=$jedi_src",
+             "SWELL_STATIC_FILES=$jedistatic",
+             "SWELL_CENTRAL_CRES=$cres" );
+    push @set, "SWELL_SLURM_ACCOUNT=$gid" if ( $gid );
+    if ( $skipgsi ) {
+        die ">>> ERROR <<< SKIPGSI: set OFFLINE_IODA_DIR, the IODA archive"
+          . " <dir>/<yyyymmddThhmmssZ>/geos_atmosphere\n" unless ( $ENV{"OFFLINE_IODA_DIR"} );
+        push @set, "SWELL_OFFLINE_IODA_DIR=$ENV{OFFLINE_IODA_DIR}";
+    }
+
+    swell_setup( join(" ", map { "-set $_" } @set)
+               . " -mkiau $agcm_im," . 6*$agcm_im . ",$vres"
+               . " -rst4fcst $acqloc,$expid" );
+    return 0;
+}
+
+#=======================================================================
+# name - set_swell_atmens
+# purpose - GEOSJEDI=2: swell ensemble analysis (swell_ana_atmens.csh), run by
+#           $FVHOME/run/swell_ens.j, which the DAS job submits in place of
+#           atm_ens.j; jedi_ens_scheme 1 (EDA) -> eda_atmos,
+#           2 (GETKF) -> localensembleda_2steps
+#=======================================================================
+sub set_swell_atmens {
+    my ($cres, %method, @enslist, $nens, $args, $src, $dst, $line, $strvar);
+
+    if ( $aens_replay eq "yes" ) {
+        print "\n  Replayed ensemble: no swell ensemble analysis to set up\n\n";
+        return 0;
+    }
+
+    $cres = $aens_im + 1;
+    die ">>> ERROR <<< no swell ensemble analysis layout for a $aens_res ensemble\n"
+        unless ( $aens_ocn eq "C" and grep { $_ == $cres } ( 13, 25, 91, 181 ) );
+
+    @enslist = (<$fvhome/atmens/mem???>);
+    $nens = scalar(@enslist);
+    if ( $nens > 0 and $nens != $jedi_ens_member ) {
+        die ">>> ERROR <<< $nens ensemble members installed in $fvhome/atmens,"
+          . " but jedi_ens_member = $jedi_ens_member\n";
+    }
+
+    %method = ( 1 => "eda", 2 => "getkf2" );
+    $args = "-set SWELL_ENSEMBLE=$method{$jedi_ens_scheme}"
+          . " -set SWELL_ENS_CRES=$cres"
+          . " -set SWELL_ENS_NMEM=$jedi_ens_member";
+    if ( $aens_src_arcdir ) {
+        $args .= " -ebkgx $aens_src_arcdir,$expid,$nymdb,$hhb";
+    } else {
+        print "\n  NOTE: with the ensemble restarts installed later, also provide the cubed member\n"
+            .   "        backgrounds in $fvhome/atmens/ensbkgx/memNNN (swell ensemble analysis)\n\n";
+    }
+    swell_setup($args);
+
+    # ensemble job script, filled in as atm_ens.j (set_atmens)
+    $src = "$fvbin/swell_ens.j";
+    $dst = "$fvhome/run/swell_ens.j";
+    open(TMPL, "< $src") or die ">>> ERROR <<< cannot read $src: $!\n";
+    open(JOB,  "> $dst") or die ">>> ERROR <<< cannot write $dst: $!\n";
+    while ( $line = <TMPL> ) {
+        foreach $strvar ( keys %replace ) { $line =~ s/$strvar/$replace{$strvar}/g }
+        die ">>> ERROR <<< unresolved placeholder in $src: $line" if ( $line =~ />>>\w+<<</ );
+        print JOB $line;
+    }
+    close(TMPL);
+    close(JOB);
+    chmod(0755, $dst);
+    print "set_swell_atmens: $dst\n";
+    return 0;
+}
+
+#=======================================================================
+# name - swell_setup
+# purpose - run swell_setup.pl for this experiment
+#=======================================================================
+sub swell_setup {
+    my ($args) = @_;
+    my ($cmd);
+
+    $cmd = "$fvbin/swell_setup.pl -fvhome $fvhome -fvroot $fvroot $args";
+    print "$cmd\n";
+    system($cmd) == 0 or die ">>> ERROR <<< swell_setup.pl failed\n";
+}
+
 #=======================================================================
 sub set_atmens {
   my ($radbc, $src_arcdir, $prompt, $dflt);
@@ -3880,6 +4157,9 @@ EOF
       print("$cmd\n");
       system($cmd);
       $atm_nens_install = 'yes' ;
+      if ( $geosjedi eq 2 ) {
+         $aens_src_arcdir = $src_arcdir;   # cubed member backgrounds (set_swell_atmens)
+      }
   } else { 
       # $src_arcdir == 'later' (user wants to provide atm ens restarts later) 
       $dflt = 32 ;
@@ -8306,7 +8586,7 @@ print  SCRIPT <<"EOF";
   setenv STAGE4HYBGSI  /dev/null
   setenv RSTSTAGE4AENS /dev/null
 EOF
-  if ( $ENV{GEOSJEDI} ) {
+  if ( $geosjedi eq 1 or $geosjedi eq 2 ) {
 print  SCRIPT <<"EOF";
   setenv NSEGS 1
   setenv NSTEP 1
@@ -9167,10 +9447,19 @@ end # while: loop over fvDAS run segments
          if (-e \$FVHOME/run/\${EXPID}_scheduler.j ) then
             touch \$FVHOME/.DONE_MEM001_ddas.\$yyyymmddhh
          else
+            # ensemble job: GEOSJEDI=2 (FVDAS_Run_Config) runs swell_ens.j in place of atm_ens.j
+            set ensjob = \$FVHOME/run/atm_ens.j
+            if ( \$?GEOSJEDI ) then
+               if ( "\$GEOSJEDI" == "1" ) then
+                  set ensjob = \$FVHOME/run/atm_ens.j
+               else if ( "\$GEOSJEDI" == "2" ) then
+                  set ensjob = \$FVHOME/run/swell_ens.j
+               endif
+            endif
             if ( \$BATCH_SUBCMD == "sbatch" ) then
-               sbatch -d afterany:\${SLURM_JOBID} \$FVHOME/run/atm_ens.j
+               sbatch -d afterany:\${SLURM_JOBID} \$ensjob
             else
-               qsub -W depend=afterany:\${PBS_JOBID} \$FVHOME/run/atm_ens.j
+               qsub -W depend=afterany:\${PBS_JOBID} \$ensjob
             endif
          endif
       else
@@ -9216,6 +9505,7 @@ sub write_FVDAS_Run_Config {
     $ENV{"OBSCLASS"}        = $obClass;
     $ENV{"OMP_NUM_THREADS"} = $omp_num_threads;
     $ENV{"SKIPGSI"}         = $skipgsi;
+    local $ENV{"GEOSJEDI"}  = $geosjedi;   # run time reads GEOSJEDI from FVDAS_Run_Config only
     $ENV{"VTRACK"}          = $vtrack;
     $ENV{"VTXLEVS"}         = $vtxlevs;
     $ENV{"VTXRELOC"}        = $vtxreloc;

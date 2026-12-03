@@ -8,6 +8,14 @@ if ( ! $?FVHOME ) then
   exit (1)
 endif
 
+# GEOSdas_App/jedi is GEOSJEDI=1 (GEOSJEDI=2 is GEOSdas_App/swell)
+if ( $?GEOSJEDI ) then
+   if ( "$GEOSJEDI" != "1" ) then
+      echo " ${MYNAME}: GEOSJEDI=$GEOSJEDI; this driver is for GEOSJEDI=1 only, aborting"
+      exit (1)
+   endif
+endif
+
 if ( ! -d $FVHOME/run/jedi ) then 
    echo " ${MYNAME}: Nothing to do."
 else
