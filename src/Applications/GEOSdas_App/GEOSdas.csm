@@ -79,6 +79,8 @@
 #                         (cost goes down with successive updates)
 #                       - Temporarily leaving test lines commented out 
 #   8Dec2021 Sienkiewicz - add option for 'cleanup_tail' for aircraft bias correction
+#   3Dec2026 Yu         - JEDI_AnalysisRun_: selected by GEOSJEDI (FVDAS_Run_Config),
+#                         1 = GEOSdas_App/jedi (jedi_driver.csh)
 #-----------------------------------------------------------------------------
 
 #
@@ -3318,14 +3320,32 @@ endif
   if ( $?ECHO___ ) set echo
 #
 
-  if ( ! -d $FVHOME/run/jedi )  exit (0)
-  if (   -e $FVHOME/run/AGCM.BOOTSTRAP.rc.tmpl )  exit (0) # only run from second cycle of experiment onwards
+  # GEOSJEDI (FVDAS_Run_Config): 1 = JEDI (GEOSdas_App/jedi), 2 = JEDI via swell (GEOSdas_App/swell)
+  if ( ! $?GEOSJEDI ) then
+     if ( -d $FVHOME/run/jedi ) then
+        echo "JEDI_AnalysisRun_: $FVHOME/run/jedi exists, but GEOSJEDI is not set:"
+        echo "JEDI_AnalysisRun_: experiment set up before the GEOSJEDI switch; add"
+        echo "JEDI_AnalysisRun_:    setenv GEOSJEDI 1"
+        echo "JEDI_AnalysisRun_: to $FVHOME/run/FVDAS_Run_Config, aborting ..."
+        Call AbnormalExit_( 1 )
+     endif
+     exit (0)
+  endif
+  if ( "$GEOSJEDI" != "1" && "$GEOSJEDI" != "2" )  exit (0)
 
   @ idummy = $VAROFFSET * 60
   set ana_datetime = ( `tick $gcm_nymd0 $gcm_nhms0 $idummy` )
 
   set this_hh0 = `echo $gcm_nhms0 | cut -c1-2`
   set this_hha = `echo $ana_datetime[2] | cut -c1-2`
+  set drvlog   = $FVWORK/$EXPID.jedi_drv.log.${gcm_nymd0}_${this_hh0}z.txt
+
+  # first cycle of the experiment: no JEDI analysis
+  if ( -e $FVHOME/run/AGCM.BOOTSTRAP.rc.tmpl ) then
+     if ( "$GEOSJEDI" == "1" ) then
+        exit (0)  # only run from second cycle of experiment onwards
+     endif
+  endif
 
   if ( ! $SKIPGSI && ! -e $FVHOME/run/AGCM.BOOTSTRAP.rc.tmpl ) then
      set this_log = $EXPID.ana_jo.log.${ana_datetime[1]}_${this_hha}z.txt
@@ -3333,8 +3353,13 @@ endif
   endif
 
 
-  jedi_driver.csh $gcm_nymd0 $gcm_nhms0 $ana_datetime[1] $ana_datetime[2] 0 |& tee -a $FVWORK/$EXPID.jedi_drv.log.${gcm_nymd0}_${this_hh0}z.txt
-  if ( $status ) then
+  # (endif resets $status: keep the driver's status)
+  set jedi_rc = 0
+  if ( "$GEOSJEDI" == "1" ) then
+     jedi_driver.csh $gcm_nymd0 $gcm_nhms0 $ana_datetime[1] $ana_datetime[2] 0 |& tee -a $drvlog
+     set jedi_rc = $status
+  endif
+  if ( $jedi_rc ) then
      echo "JEDI analysis failed, aborting ..."
      Call AbnormalExit_( 1 )
   endif

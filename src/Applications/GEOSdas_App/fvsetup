@@ -342,6 +342,9 @@
 # 19Jul2018 Wargan     Additions for OMPS
 # 2022,2024 sqz        Additions for LADAS 
 # 2025      sqz        integrated setup for LADAS 
+# 03Dec2026 Yu         GEOSJEDI switch, from the environment and written to FVDAS_Run_Config:
+#                      1 = JEDI (GEOSdas_App/jedi), 2 = JEDI via swell (GEOSdas_App/swell),
+#                      3 and 4 reserved; -jedistatic option
 #-------------------------------------------------------------------------
 use Cwd qw(abs_path cwd);
 use English;
@@ -393,6 +396,7 @@ my ($coupled, $ores, $mometc);
 my ($o_servers,$bckend_wrts, $xncpus, $ncpus_per_node);
 my ($skipgsi);
 my ($jedi_ensrpy, $jedi_exprpy);
+my ($geosjedi, $jedistatic);
 
 my ($sysfile, $nodeflg);
 my (@rmTilde);
@@ -480,6 +484,16 @@ $ENV{"PATH"} = $FindBin::Bin .":$ENV{PATH}";
   $skipgsi = 0;
   if ( $ENV{"SKIPGSI"} ) {
      $skipgsi = 1;
+  }
+
+# GEOS-JEDI, from the environment only: 1 = JEDI (GEOSdas_App/jedi),
+# 2 = JEDI via swell (GEOSdas_App/swell), 3 and 4 reserved; else 0 (GSI)
+  $geosjedi = 0;
+  if ( defined($ENV{"GEOSJEDI"}) and $ENV{"GEOSJEDI"} =~ /^[1-4]$/ ) {
+     $geosjedi = $ENV{"GEOSJEDI"};
+  }
+  if ( $geosjedi eq 3 or $geosjedi eq 4 ) {
+     die ">>> ERROR <<< GEOSJEDI=$geosjedi is reserved, not implemented\n";
   }
 
 # Assorted defaults
@@ -709,6 +723,9 @@ sub set_inputparams {
 #               =3 for third-deg sensitivity test
 # => check:     use when calling fvsetup from the checkinput script
 # => header=s:  header for input file
+# => jedistatic=s: JEDI static-files directory; GEOSJEDI=1: passed to
+#                  setup_aanajedi.pl -jedistatic; GEOSJEDI=2: required,
+#                  SWELL_STATIC_FILES in $FVHOME/run/swell/swell_exp.csh
 # => setupfile: file to copy to expid directory (set note below)
 # => runjob:    use when calling fvsetup from the runjob script
 # => save:      default value for $saveFLG used in write_saved_inputs()
@@ -738,15 +755,16 @@ sub get_runtime_values {
         $fvsetupflags .= " $_";
     }
 
-    GetOptions( "agcm"        => \$agcm_rst_flg,
-                "sensdeg=i"   => \$sensdeg,
-                "check"       => \$checkFLG,
-                "dbqueue|dbq" => \$dbqueue,
-                "header=s"    => \@otherheaders,
-                "setupfile=s" => \%setupfile,
-                "runjob"      => \$runjobFLG,
-                "save=i"      => \$saveFLG,
-                "stop"        => \$stopFLG);
+    GetOptions( "agcm"         => \$agcm_rst_flg,
+                "sensdeg=i"    => \$sensdeg,
+                "check"        => \$checkFLG,
+                "dbqueue|dbq"  => \$dbqueue,
+                "header=s"     => \@otherheaders,
+                "jedistatic=s" => \$jedistatic,
+                "setupfile=s"  => \%setupfile,
+                "runjob"       => \$runjobFLG,
+                "save=i"       => \$saveFLG,
+                "stop"         => \$stopFLG);
     $sensdeg = 1 unless ($sensdeg and $sensdeg eq "3");
     $runjobFLG = 1 if $checkFLG;
     $saveFLG = 1 unless $saveFLG == 2;
@@ -850,7 +868,7 @@ sub defaults {
                    vtrack.rc
                    vtx.ctl.tmpl );
 
-  if ( $ENV{"GEOSJEDI"} ) {
+  if ( $geosjedi eq 1 or $geosjedi eq 2 ) {
      @a3dvr_files = qw ( Chem_Registry_apert.rc
                          GSI_GridComp.rc.tmpl
                          jedi_gsi.rc.tmpl
@@ -3706,9 +3724,26 @@ EOF
 }
 
 #=======================================================================
+# name - set_geosjedi
+# purpose - GEOSJEDI=1: install GEOSdas_App/jedi (setup_aanajedi.pl);
+#           GEOSJEDI=2: GEOSdas_App/swell is installed by set_swell(),
+#           after the GEOS-JEDI prompts at the end of fvsetup
+#=======================================================================
 sub set_geosjedi {
 
-  if ( ! $ENV{GEOSJEDI} ) { return 0 };
+  if ( $geosjedi eq 1 ) {
+     return set_geosjedi_1();
+  } elsif ( $geosjedi eq 2 ) {
+     return 0;
+  }
+  return 0;
+}
+
+#=======================================================================
+# name - set_geosjedi_1
+# purpose - GEOSJEDI=1: install GEOSdas_App/jedi (setup_aanajedi.pl)
+#=======================================================================
+sub set_geosjedi_1 {
 
   $nogsi = " ";
   if ( $skipgsi ) { 
@@ -3728,6 +3763,10 @@ sub set_geosjedi {
      $xtra4jedi = "-ensrpy $jedi_ensrpy -exprpy $jedi_exprpy";
   }
   $jediopts = "-fvhome $fvhome -iodadir $iodadir -archive $acqloc -gcmres $agcm_im $nogsi $xtra4jedi";
+  if ( $jedistatic ) {
+     die ">>> ERROR <<< JEDI static directory not found: $jedistatic\n" unless ( -d $jedistatic );
+     $jediopts .= " -jedistatic $jedistatic";
+  }
 
   if ( $ENV{JEDI_ATMVAR_SCHEME} ) {
       $jedivar = $ENV{JEDI_ATMVAR_SCHEME};
@@ -8306,7 +8345,7 @@ print  SCRIPT <<"EOF";
   setenv STAGE4HYBGSI  /dev/null
   setenv RSTSTAGE4AENS /dev/null
 EOF
-  if ( $ENV{GEOSJEDI} ) {
+  if ( $geosjedi eq 1 or $geosjedi eq 2 ) {
 print  SCRIPT <<"EOF";
   setenv NSEGS 1
   setenv NSTEP 1
@@ -9216,6 +9255,7 @@ sub write_FVDAS_Run_Config {
     $ENV{"OBSCLASS"}        = $obClass;
     $ENV{"OMP_NUM_THREADS"} = $omp_num_threads;
     $ENV{"SKIPGSI"}         = $skipgsi;
+    local $ENV{"GEOSJEDI"}  = $geosjedi;   # run time reads GEOSJEDI from FVDAS_Run_Config only
     $ENV{"VTRACK"}          = $vtrack;
     $ENV{"VTXLEVS"}         = $vtxlevs;
     $ENV{"VTXRELOC"}        = $vtxreloc;
