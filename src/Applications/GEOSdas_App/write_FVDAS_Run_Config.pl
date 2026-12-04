@@ -5,6 +5,7 @@
 # revision history
 # 30Apr2009  Stassi  initial version
 # 28Aug2009  Stassi  Update for pleiades
+# 03Nov2026  Yu      Write MINIMAL_GCM when set in the environment
 #=======================================================================
 use strict;
 
@@ -25,7 +26,7 @@ my ($FVSHARE, $SHARE, $REM_GRADS_CONFIG, $G5MGRAM, $LATS4DLOC, $FVBIN,
 my ($FVROOT_PORTAL, $RC_LOC, $RTAG, $ANAID, $CASE, $ERR, $ERROR_EXP,
     $FCHOME, $FCSTAGE, $FERR, $FVDOLMS, $FVGROUP, $FVPLOTS, $FVSCRA,
     $FVSILO, $FVSPOOL, $FVSTAGE, $FVWORK, $GRADS_CONFIG, $LIBSZ, $MONTHLY_X);
-my ($ACFTBIAS, $NEWRADBC);
+my ($ACFTBIAS, $NEWRADBC, $MINIMAL_GCM);
 my (%vv);
 
 # main program
@@ -113,6 +114,7 @@ sub init {
     $VTRACK            = $ENV{"VTRACK"};
     $VTXLEVS           = $ENV{"VTXLEVS"};
     $VTXRELOC          = $ENV{"VTXRELOC"};
+    $MINIMAL_GCM       = $ENV{"MINIMAL_GCM"};
 
     $AOD_OBSCLASS = "none" unless $AOD_OBSCLASS;
 
@@ -351,6 +353,12 @@ sub writefile {
     print RUNCONF "setenv NEWRADBC \"$NEWRADBC\"\n";
     print RUNCONF "setenv ANGLEBC \"$NEWRADBC\"\n";
     print RUNCONF "setenv SKIPGSI $SKIPGSI\n" if $SKIPGSI;
+    if ( defined($MINIMAL_GCM) and $MINIMAL_GCM ne "" and $MINIMAL_GCM ne "0" ) {
+        die ">> ERROR << MINIMAL_GCM=$MINIMAL_GCM is invalid; use 1 (on) or 0/unset (off)"
+            unless $MINIMAL_GCM =~ /^[1-9]\d*$/;
+        print RUNCONF "# Minimal GCM: physics children off, no chemistry/aerosols, minimal history\n";
+        print RUNCONF "if ( !(\$?MINIMAL_GCM) ) setenv MINIMAL_GCM 1\n";
+    }
 
     print RUNCONF "\numask 022\n";
     print RUNCONF "limit stacksize unlimited\n";

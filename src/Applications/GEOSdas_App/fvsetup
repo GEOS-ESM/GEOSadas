@@ -342,6 +342,7 @@
 # 19Jul2018 Wargan     Additions for OMPS
 # 2022,2024 sqz        Additions for LADAS 
 # 2025      sqz        integrated setup for LADAS 
+# 03Nov2026 Yu         MINIMAL_GCM env: physics children off, no chemistry, no aerosol, minimal history
 #-------------------------------------------------------------------------
 use Cwd qw(abs_path cwd);
 use English;
@@ -10234,6 +10235,9 @@ sub init_agcm_rc {
     } else {
        AGCM_label_subst("\@HIST_GOCART", "#");
     }
+    if ( mingcm_on() ) {
+       AGCM_label_subst("\@HIST_GOCART", "#");
+    }
 
     AGCM_label_subst("\@NX", $nx);
     AGCM_label_subst("\@NY", $ny);
@@ -11428,6 +11432,207 @@ sub neg {
 }
 
 #=======================================================================
+# MINIMAL_GCM is on only when set to a positive integer; unset, empty or
+# 0 means off; any other value is an error
+#=======================================================================
+sub mingcm_on {
+    my $val = $ENV{"MINIMAL_GCM"};
+
+    return 0 unless ( defined($val) and $val ne "" and $val ne "0" );
+    return 1 if ( $val =~ /^[1-9]\d*$/ );
+    die ">>> ERROR <<< MINIMAL_GCM=$val is invalid; use 1 (on) or 0/unset (off)";
+}
+
+#=======================================================================
+# MINIMAL_GCM: for low-resolution testing, skip the physics children
+# (DO_* switches read by GEOS_PhysicsGridComp), turn off chemistry and
+# aerosols (except PCHEM), and keep only the history the DA cycle needs
+#=======================================================================
+sub ed_mingcm {
+    my ($dir, $file, @keep, $cmd);
+
+    print "\n  NOTE: MINIMAL_GCM=$ENV{MINIMAL_GCM} found in environment; setting up minimal GCM\n\n";
+
+    foreach $dir ( "run", "fcst" ) {
+        foreach $file ( "AGCM.rc.tmpl", "AGCM.BOOTSTRAP.rc.tmpl" ) {
+            next unless -e "$fvhome/$dir/$file";
+            mingcm_agcm_rc("$fvhome/$dir/$file");
+        }
+        mingcm_chem_rc("$fvhome/$dir/GEOS_ChemGridComp.rc");
+    }
+
+    # GSI: no chemistry background
+    #-----------------------------
+    mingcm_gsi_rc(<$fvhome/run/GSI_GridComp*.rc.tmpl>);
+
+    # minimal history: backgrounds for the DA cycle; prognostics for forecasts
+    # (extbkg_clcv_rst is not kept: it needs GOCART2G aerosols, which are off here)
+    #-------------------------------------------------------------------------
+    @keep = qw( bkg.eta bkg.sfc );
+    push @keep, "traj.lcv"      if ( $varcase == 4 );
+    push @keep, "bkg_clcv_rst"  if ( $ENV{"GEOSJEDI"} );
+    $cmd = "$fvbin/edhist.pl $fvhome/run/HISTORY.rc.tmpl -i -Xall -I " . join(",", @keep);
+    print "$cmd\n";
+    system($cmd);
+
+    # GOCART is off: drop its fields (e.g. GOCART::CO2 in bkg_clcv_rst)
+    #-------------------------------------------------------------------
+    edit_lines("$fvhome/run/HISTORY.rc.tmpl", sub { $_ = "" if /'GOCART::/; });
+
+    if ( -e "$fvhome/fcst/HISTORY.rc.tmpl" ) {
+        $cmd = "$fvbin/edhist.pl $fvhome/fcst/HISTORY.rc.tmpl -i -Xall -I prog.eta,prog.sfc";
+        print "$cmd\n";
+        system($cmd);
+    }
+
+    # hybrid ensemble (resources installed by setup_atmens.pl)
+    #---------------------------------------------------------
+    ed_mingcm_atmens() if ( -e "$fvhome/run/atmens/AGCM.rc.tmpl" );
+}
+
+#=======================================================================
+# MINIMAL_GCM for the hybrid ensemble: same edits as above in run/atmens
+# (after setup_atmens.pl), and no aerosol analysis in run/atm_ens.j
+#=======================================================================
+sub ed_mingcm_atmens {
+    my ($dir, $dt, $intbl, @keep);
+
+    $dir  = "$fvhome/run/atmens";
+    @keep = qw( bkg.eta bkg.sfc bkg_clcv );   # bkg_clcv: cubed bkg (for JEDI)
+
+    print "\n  NOTE: MINIMAL_GCM: setting up minimal GCM for the ensemble in $dir\n\n";
+
+    # at C12/C24, use the same (long) time step as the central ADAS
+    #--------------------------------------------------------------
+    $dt = 0;
+    $dt = 3600 if ( $aens_im == 12 );
+    $dt = 1800 if ( $aens_im == 24 );
+
+    mingcm_agcm_rc("$dir/AGCM.rc.tmpl");
+    $intbl = 0;
+    edit_lines("$dir/AGCM.rc.tmpl", sub {
+        # GOCART is off: no wet-scavenging increments table (see @HIST_GOCART)
+        $intbl = 1 if /^\s*MCHEMTRI_increments::/;
+        if ( $intbl ) {
+            $intbl = 0 if /^\s*::/;
+            s/^ ?/#/;
+        }
+        s/^(\s*(CHEMISTRY|GOCART|HEMCO|GF|UW)_DT:\s*)\S+/${1}$dt/ if ( $dt );
+    });
+    if ( $dt ) {
+        edit_lines("$dir/CAP.rc.tmpl", sub {
+            s/^(\s*HEARTBEAT_DT:\s*)\d+/${1}$dt/;
+        });
+    }
+
+    mingcm_chem_rc("$dir/GEOS_ChemGridComp.rc");
+    mingcm_gsi_rc(<$dir/GSI_GridComp*.rc.tmpl>);
+
+    keep_collections("$dir/HISTAENS.rc.tmpl", @keep);
+    # GOCART is off: drop its fields (e.g. GOCART::CO2 in bkg_clcv)
+    edit_lines("$dir/HISTAENS.rc.tmpl", sub { $_ = "" if /'GOCART::/; });
+    keep_collections("$dir/post_egcm.rc", @keep);
+    unlink("$dir/post_egcm_diag.rc");
+
+    # no aerosols: no ensemble aerosol (AOD) analysis
+    #------------------------------------------------
+    if ( -e "$fvhome/run/atm_ens.j" ) {
+        edit_lines("$fvhome/run/atm_ens.j", sub {
+            s/^(\s*setenv\s+GAAS_ANA\s+)1\b.*$/${1}0   # no aerosols in minimal GCM/;
+        });
+    }
+}
+
+#=======================================================================
+# MINIMAL_GCM edits in an AGCM rc file: aerosols off, no restarts for
+# the disabled chemistry children, and physics children not run
+#=======================================================================
+sub mingcm_agcm_rc {
+    my ($file) = @_;
+
+    edit_lines($file, sub {
+        s/^(\s*AERO_PROVIDER:\s*)\S+/${1}none/;
+        # no restarts/checkpoints for disabled chemistry children (PCHEM kept)
+        s/^(\s*)((GOCART|GOCART\.data|GOCART2G|DU|SS|SU|NI|CA\.\w+|ACHEM|TR|HEMCO|GAAS)_(INTERNAL|IMPORT)_(RESTART|CHECKPOINT)_(FILE|TYPE):)/$1#$2/;
+    });
+    open(LUN, ">> $file") or die "Cannot append to $file: $!";
+    print LUN "\n# MINIMAL_GCM: physics children not run (GEOS_PhysicsGridComp)\n"
+        .     "DO_GWD:        0\n"
+        .     "DO_MOIST:      0\n"
+        .     "DO_TURBULENCE: 0\n"
+        .     "DO_SURFACE:    0\n"
+        .     "DO_CHEMISTRY:  0\n"
+        .     "DO_RADIATION:  0\n";
+    close(LUN);
+}
+
+#=======================================================================
+# MINIMAL_GCM: all chemistry children off except PCHEM
+#=======================================================================
+sub mingcm_chem_rc {
+    my ($file) = @_;
+
+    return unless -e $file;
+    edit_lines($file, sub {
+        s/^(\s*ENABLE_\w+:\s*)\.TRUE\./${1}.FALSE./i unless /ENABLE_PCHEM:/;
+    });
+}
+
+#=======================================================================
+# MINIMAL_GCM: no chemistry background for GSI
+#=======================================================================
+sub mingcm_gsi_rc {
+    my ($file);
+
+    foreach $file ( @_ ) {
+        edit_lines($file, sub {
+            s/^(\s*chem_bkg_filename:\s*).*$/${1}NONE/;
+        });
+    }
+}
+
+#=======================================================================
+# comment out the entries of the COLLECTIONS list that are not in @keep
+#=======================================================================
+sub keep_collections {
+    my ($file, @keep) = @_;
+    my (%keep, $incoll);
+
+    return unless -e $file;
+    %keep = map { $_ => 1 } @keep;
+    $incoll = 0;
+    edit_lines($file, sub {
+        if ( /^\s*COLLECTIONS:/ ) { $incoll = 1; }
+        return unless $incoll;
+        if ( /^\s*::/ ) { $incoll = 0; return; }
+        return if /^\s*#/;
+        if ( /'([^']+)'/ && ! $keep{$1} ) {
+            if ( /^(\s*COLLECTIONS:+)(.*)$/ ) {
+                $_ = "$1\n#$2\n";
+            } else {
+                s/^/#/;
+            }
+        }
+    });
+}
+
+#=======================================================================
+# apply a substitution (on $_) to each line of a file
+#=======================================================================
+sub edit_lines {
+    my ($file, $code) = @_;
+    my (@lines);
+
+    open(LUN, "< $file") or die "Cannot open $file: $!";
+    @lines = <LUN>;
+    close(LUN);
+    foreach (@lines) { &$code() }
+    open(LUN, "> $file") or die "Cannot write $file: $!";
+    print LUN @lines;
+    close(LUN);
+}
+
+#=======================================================================
 sub edit_resources {
   my ($proot);
   my ($cpfile, $cpdir, $target);
@@ -11443,6 +11648,8 @@ sub edit_resources {
           init_agcm_pert_rc("fcst");
           ed_g5agcm_pert_rc("fcst");
       }
+
+      ed_mingcm() if ( mingcm_on() );
   }
 
   if( $DAO == 1) { $proot = "-m $mhost -s local "; }
